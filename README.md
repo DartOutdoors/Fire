@@ -1,0 +1,104 @@
+# Fire & Hydraulic Toolkit
+
+A desktop calculator suite for fire protection and hydraulic design, built to grow one tool at a time.
+Australian Standards basis: **AS 2118.1** (sprinklers), **AS 1670.1** (detection), **AS 1670.4** (EWIS).
+
+## What it does (v0.1)
+
+### Floor Plan Designer
+1. **Import a floor plan** – PDF (any page) or image (PNG/JPG/…), or skip it and draw on the grid.
+2. **Set the scale** – type the PDF drawing scale (e.g. 1:100), or *Calibrate* by clicking two points a known distance apart.
+3. **Draw rooms** over the plan – rectangles or polygons (snaps to grid, corners and walls).
+4. **Describe each room** – room / occupancy type (sets defaults), hazard class, ceiling height, detection type, EWIS on/off, ambient noise, sleeping area.
+5. **Design** – devices are laid out automatically:
+   - **Sprinklers** to the hazard class limits: max area per head, max spacing, max distance to wall.
+   - **Smoke / heat detectors** to the max spacing, wall distance and coverage radius.
+   - **EWIS speakers** sized from a sound-level model: ≥ 65 dB(A) and ≥ 10 dB(A) above ambient, ≥ 75 dB(A) at the bed head, ≤ 105 dB(A). Ceiling speakers in normal rooms; wall-mounted aimed horns in noisy, high-ceiling or large spaces.
+6. **Fine-tune** – drag, add or delete devices. The live checker flags anything non-compliant on the plan (red dots mark uncovered areas) and lists the issues.
+7. **Results** – sprinkler design basis per hazard (density, AOR, heads operating, flow / pressure per head, demand, duration, volume), EWIS amplifier load (+25 % spare), detector counts.
+8. **Export** – printable design report (Print → Save as PDF), PNG plan image, CSV device schedule. Projects save as `.fhd` files (plan image included).
+
+All rule values are editable per project (*Project & rules* tab), so the tool keeps up with new editions of the standards or project-specific requirements.
+
+### Calculators
+- **Pipe Friction Loss** – Hazen-Williams (AS 2118.1 form), pipe size tables, static head, velocity.
+- **Sprinkler Flow & Pressure** – Q = K√P, density × area vs minimum pressure.
+- **Speaker SPL** – EWIS speaker level at a listener and max reach against the AS 1670.4 target.
+- **Unit Converter** – pressure, flow, length, area, density, volume, K-factor.
+
+## Running it
+
+Requires [Node.js](https://nodejs.org) 20 or newer.
+
+```bash
+npm install
+```
+
+```bash
+npm start
+```
+
+### Building an installer
+
+Build on the operating system you are targeting:
+
+```bash
+npm run dist:win
+```
+
+```bash
+npm run dist:mac
+```
+
+The output goes in `dist/`. On Windows this makes an installer (`…-setup.exe`) and a portable `.exe` that runs without installing.
+
+### Tests
+
+```bash
+npm test
+```
+
+## Keyboard shortcuts (Floor Plan Designer)
+
+| Key | Action | Key | Action |
+|---|---|---|---|
+| V | Select / move | 1 | Place sprinkler |
+| H / hold Space | Pan | 2 | Place smoke detector |
+| R | Rectangle room | 3 | Place heat detector |
+| P | Polygon room | 4 | Place EWIS speaker |
+| C | Calibrate scale | Del | Delete selection |
+| M | Measure | Arrows | Nudge 0.1 m (Shift = 1 m) |
+| Enter | Close polygon | Esc | Cancel / deselect |
+| Ctrl+Z / Ctrl+Shift+Z | Undo / redo | Ctrl+0 | Zoom to fit |
+| Alt (while drawing) | Ignore snapping | Shift (polygon) | 90° lines |
+
+Scroll to zoom; drag empty space to pan; Shift-click / Shift-drag to select several; double-click a selected room's edge to add a corner, or a corner to remove it.
+
+## Design assumptions and limits
+
+- Standard-coverage spray sprinklers and point detectors on **flat, unobstructed ceilings**. Beams, bulkheads, sloping ceilings, ceiling / floor voids, obstructions and concealed spaces are not modelled.
+- The sprinkler demand is a **density/area estimate at the sprinklers**. It excludes imbalance, pipe friction, static head, hose / hydrant allowances and valve losses, so a full hydraulic calculation is still required.
+- Speaker levels use a **direct-field** model (reflected sound ignored), which is normally conservative. Speech intelligibility (STI ≥ 0.5) must be verified at commissioning.
+- Hazard classes per room type are typical examples only. Confirm against AS 2118.1 for the actual use and fire load.
+- **Default rule values must be confirmed against the current editions of the standards.** This is a design aid; final designs need review by a competent fire protection designer.
+
+## Project structure
+
+```
+main.js / preload.js          Electron shell: window, menu, file dialogs, app:// protocol
+src/
+  app.js                      Sidebar + module registry  ← add new tools here
+  core/
+    design.js                 Layout engine, compliance checks, summaries (pure JS, unit tested)
+    geometry.js               Polygon maths
+    platform.js, ui.js        File I/O (desktop or browser), DOM + dialog helpers
+  standards/                  Rule tables: sprinklers.js, detection.js, ewis.js, roomTypes.js
+  modules/
+    floorplan/                Floor Plan Designer (canvas, panels, import, report)
+    calculators/              One file per calculator (common.js = shared page scaffold)
+test/                         node --test unit tests for the design engine
+```
+
+### Adding a new tool
+
+Create a module that exports `{ id, title, group, icon, mount(el) }` and add it to the `MODULES` list in `src/app.js`. For a simple input → result calculator, copy `src/modules/calculators/kFactor.js`. The `calculator()` helper builds the page from a list of inputs and a `compute` function.

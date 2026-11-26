@@ -1,0 +1,23 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self' app:; img-src 'self' data: blob: app:; style-src 'self' 'unsafe-inline' app:; script-src 'self' app:; worker-src 'self' blob: app:" />
+  <title>Fire &amp; Hydraulic Toolkit</title>
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <aside class="sidebar">
+    <div class="brand">
+      <svg viewBox="0 0 24 24" width="26" height="26" aria-hidden="true"><path fill="#ff6b3d" d="M12 2c1 3.5-1.5 5-1.5 7.5A2.5 2.5 0 0 0 13 12c1.6 0 2.4-1.3 2.2-3.2C17.6 10.6 19 13 19 15.5A7 7 0 0 1 5 15.5C5 10.5 10.5 8 12 2Z"/><path fill="#4fb3ff" d="M12 22a4 4 0 0 1-4-4c0-2.3 2.4-3.8 4-6.5 1.6 2.7 4 4.2 4 6.5a4 4 0 0 1-4 4Z" opacity=".9"/></svg>
+      <div><strong>Fire &amp; Hydraulic</strong><span>Toolkit</span></div>
+    </div>
+    <nav id="nav"></nav>
+    <div class="sidebar-foot">v0.1 · AS 2118.1 / AS 1670.1 / AS 1670.4</div>
+  </aside>
+  <main id="main"></main>
+  <div id="toast" class="toast" role="status" aria-live="polite"></div>
+  <script type="module" src="app.js"></script>
+</body>
+</html>
