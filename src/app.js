@@ -2,8 +2,8 @@
 // To add a new tool: create a module that exports { id, title, group, icon, mount(el), onCommand?(cmd) }
 // and add it to MODULES below.
 
-import { onMenu } from './core/platform.js';
-import floorplan from './modules/floorplan/index.js';
+import { onMenu, isDesktop } from './core/platform.js';
+import floorplan, { openProjectFile } from './modules/floorplan/index.js';
 import pipeFriction from './modules/calculators/pipeFriction.js';
 import kFactor from './modules/calculators/kFactor.js';
 import speakerSpl from './modules/calculators/speakerSpl.js';
@@ -62,3 +62,55 @@ onMenu((cmd) => {
 let start = 'floorplan';
 try { start = localStorage.getItem('fht.module') || start; } catch { /* ignore */ }
 show(start);
+
+// ------------------------------------------------------------------ web app: version, install, updates
+const BUILD = '__BUILD__'; // replaced by scripts/build-web.mjs when deployed
+const VERSION = '0.2';
+const deployed = !BUILD.startsWith('__');
+document.getElementById('version').textContent = `v${VERSION}${deployed ? ` · ${BUILD}` : isDesktop ? ' · desktop' : ' · dev'}`;
+
+// Offline + auto-update (only for the deployed web build – not the dev server or the Electron app)
+if (deployed && !isDesktop && 'serviceWorker' in navigator) {
+  const bar = document.getElementById('update-bar');
+  let updateRequested = false;
+  // Reload only when the user chose "Update now" (the first install also changes controller).
+  navigator.serviceWorker.addEventListener('controllerchange', () => { if (updateRequested) { updateRequested = false; location.reload(); } });
+  navigator.serviceWorker.register('sw.js').then((reg) => {
+    const offer = (worker) => {
+      bar.hidden = false;
+      document.getElementById('update-now').onclick = () => { updateRequested = true; bar.hidden = true; worker.postMessage('SKIP_WAITING'); };
+      document.getElementById('update-later').onclick = () => { bar.hidden = true; };
+    };
+    if (reg.waiting && navigator.serviceWorker.controller) offer(reg.waiting);
+    reg.addEventListener('updatefound', () => {
+      const w = reg.installing;
+      w?.addEventListener('statechange', () => { if (w.state === 'installed' && navigator.serviceWorker.controller) offer(w); });
+    });
+    // look for a new version every 30 minutes and whenever the app comes back to the foreground
+    setInterval(() => reg.update().catch(() => {}), 30 * 60 * 1000);
+    document.addEventListener('visibilitychange', () => { if (!document.hidden) reg.update().catch(() => {}); });
+  }).catch((e) => console.warn('Service worker registration failed', e));
+}
+
+// "Install app" button (Chrome / Edge)
+let installPrompt = null;
+window.addEventListener('beforeinstallprompt', (e) => {
+  e.preventDefault();
+  installPrompt = e;
+  const el = document.getElementById('install');
+  el.hidden = false;
+  el.innerHTML = '<button class="btn small primary">Install as app</button><small>Runs in its own window and works offline.</small>';
+  el.querySelector('button').onclick = async () => { installPrompt.prompt(); await installPrompt.userChoice; installPrompt = null; el.hidden = true; };
+});
+window.addEventListener('appinstalled', () => { document.getElementById('install').hidden = true; });
+
+// Double-clicking a .fhd file opens it in the installed app (Chrome / Edge file handling)
+if ('launchQueue' in window) {
+  window.launchQueue.setConsumer(async (params) => {
+    const handle = params.files?.[0];
+    if (!handle) return;
+    show('floorplan');
+    const f = await handle.getFile();
+    openProjectFile(await f.text(), f.name, handle);
+  });
+}

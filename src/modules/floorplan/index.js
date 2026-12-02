@@ -164,6 +164,7 @@ class Designer {
     this.svg.addEventListener('pointerleave', () => { this.cursor = null; this.render(); });
     window.addEventListener('keydown', (e) => this.onKeyDown(e));
     window.addEventListener('keyup', (e) => { if (e.code === 'Space') { this.space = false; this.updateCursor(); } });
+    if (!platform.isDesktop) window.addEventListener('beforeunload', (e) => { if (this.store.dirty) { e.preventDefault(); e.returnValue = ''; } });
     this.setTool('select');
   }
 
@@ -902,10 +903,7 @@ class Designer {
           if (!(await this.confirmDiscard())) return;
           const f = await platform.openFile({ accept: '.fhd,.json', filters: [{ name: 'Fire & Hydraulic project', extensions: ['fhd', 'json'] }] });
           if (!f) return;
-          const data = JSON.parse(f.data);
-          if (data.app !== 'fire-hydraulic-toolkit') throw new Error('Not a Fire & Hydraulic Toolkit project file.');
-          this.store.load(data, f.path || null);
-          toast(`Opened ${f.name}`, 'ok');
+          this.openData(f.data, f.name, f.target || null);
           break;
         }
         case 'save':
@@ -913,10 +911,10 @@ class Designer {
           const name = `${(p.name || 'project').replace(/[^\w\- ]+/g, '').trim() || 'project'}.fhd`;
           const saved = await platform.saveText(this.store.serialise(), name, [{ name: 'Fire & Hydraulic project', extensions: ['fhd'] }], cmd === 'save' ? this.store.filePath : null);
           if (!saved) return;
-          if (platform.isDesktop) this.store.filePath = saved;
+          if (saved.target) this.store.filePath = saved.target;
           this.store.dirty = false;
           this.updateTitle();
-          toast(`Saved ${saved.split(/[\\/]/).pop()}`, 'ok');
+          toast(`Saved ${saved.name}`, 'ok');
           break;
         }
         case 'import': {
@@ -958,6 +956,13 @@ class Designer {
     }
   }
 
+  openData(text, name, target = null) {
+    const data = JSON.parse(text);
+    if (data.app !== 'fire-hydraulic-toolkit') throw new Error('Not a Fire & Hydraulic Toolkit project file.');
+    this.store.load(data, target);
+    toast(`Opened ${name}`, 'ok');
+  }
+
   loadSample() {
     const p = newProject();
     p.name = 'Sample office floor';
@@ -980,6 +985,13 @@ function affectsDesign(patch) {
 }
 
 let designer;
+
+/** Open project text from outside the designer (e.g. a .fhd file double-clicked in the OS). */
+export async function openProjectFile(text, name, target) {
+  if (!designer || !(await designer.confirmDiscard())) return;
+  try { designer.openData(text, name, target); } catch (e) { toast(`Error: ${e.message}`, 'error', 6000); }
+}
+
 export default {
   id: 'floorplan',
   title: 'Floor Plan Designer',

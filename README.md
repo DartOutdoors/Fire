@@ -1,5 +1,7 @@
 # Fire & Hydraulic Toolkit
 
+**Live app: https://dartoutdoors.github.io/Fire/**
+
 A desktop calculator suite for fire protection and hydraulic design, built to grow one tool at a time.
 Australian Standards basis: **AS 2118.1** (sprinklers), **AS 1670.1** (detection), **AS 1670.4** (EWIS).
 
@@ -26,7 +28,23 @@ All rule values are editable per project (*Project & rules* tab), so the tool ke
 - **Speaker SPL** – EWIS speaker level at a listener and max reach against the AS 1670.4 target.
 - **Unit Converter** – pressure, flow, length, area, density, volume, K-factor.
 
-## Running it
+## Using it
+
+**Web app (recommended):** open **https://dartoutdoors.github.io/Fire/** in Chrome or Edge and click **Install as app** in the sidebar (or the install icon in the address bar). It then runs in its own window, works offline, and updates itself: when a new version is published you'll see *"A new version of the toolkit is available – Update now"*.
+
+Your floor plans and projects never leave your computer. The website only delivers the program; plans are processed in the browser and projects are saved as `.fhd` files wherever you choose. In Chrome / Edge, **Save** writes back to the same file, and double-clicking a `.fhd` file opens it in the installed app.
+
+## How updates are published
+
+```
+change code → push to main → GitHub Actions runs the tests → builds the site → publishes to GitHub Pages
+```
+
+The workflow is `.github/workflows/deploy.yml`. If the tests fail, nothing is published. Each build is stamped with its date and commit (shown at the bottom of the sidebar).
+
+**One-time setup:** in the GitHub repository go to **Settings → Pages → Build and deployment → Source** and choose **GitHub Actions**.
+
+## Developing
 
 Requires [Node.js](https://nodejs.org) 20 or newer.
 
@@ -34,28 +52,34 @@ Requires [Node.js](https://nodejs.org) 20 or newer.
 npm install
 ```
 
+Run the app from source in a browser at http://localhost:8080:
+
+```bash
+npm run serve
+```
+
+Build and serve the website exactly as it will be deployed (offline caching and updates switched on):
+
+```bash
+npm run serve:site
+```
+
+Run the tests:
+
+```bash
+npm test
+```
+
+### Desktop (Electron) version
+
+The same code also runs as a desktop app, which is useful if a feature ever needs deeper access to the computer:
+
 ```bash
 npm start
 ```
 
-### Building an installer
-
-Build on the operating system you are targeting:
-
 ```bash
 npm run dist:win
-```
-
-```bash
-npm run dist:mac
-```
-
-The output goes in `dist/`. On Windows this makes an installer (`…-setup.exe`) and a portable `.exe` that runs without installing.
-
-### Tests
-
-```bash
-npm test
 ```
 
 ## Keyboard shortcuts (Floor Plan Designer)
@@ -85,18 +109,23 @@ Scroll to zoom; drag empty space to pan; Shift-click / Shift-drag to select seve
 ## Project structure
 
 ```
-main.js / preload.js          Electron shell: window, menu, file dialogs, app:// protocol
-src/
+src/                          The whole app – served as-is as the website
+  index.html, styles.css
+  manifest.webmanifest, sw.js Installable web app + offline / update service worker
   app.js                      Sidebar + module registry  ← add new tools here
   core/
     design.js                 Layout engine, compliance checks, summaries (pure JS, unit tested)
     geometry.js               Polygon maths
-    platform.js, ui.js        File I/O (desktop or browser), DOM + dialog helpers
+    platform.js, ui.js        File I/O (desktop, Chrome/Edge file access, or download), DOM + dialog helpers
   standards/                  Rule tables: sprinklers.js, detection.js, ewis.js, roomTypes.js
   modules/
     floorplan/                Floor Plan Designer (canvas, panels, import, report)
     calculators/              One file per calculator (common.js = shared page scaffold)
+  vendor/pdfjs/               PDF engine – copied in by `npm install` (not committed)
+scripts/                      vendor.mjs, build-web.mjs (→ _site/), serve.mjs (dev server)
 test/                         node --test unit tests for the design engine
+.github/workflows/deploy.yml  Test + publish to GitHub Pages on every push to main
+main.js / preload.js          Optional Electron desktop shell
 ```
 
 ### Adding a new tool

@@ -1,11 +1,15 @@
 {
   "name": "fire-hydraulic-toolkit",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Desktop calculator suite for fire protection and hydraulic design (AS 2118.1, AS 1670.1, AS 1670.4).",
   "main": "main.js",
   "scripts": {
     "start": "electron .",
+    "serve": "node scripts/serve.mjs src",
+    "serve:site": "npm run build:web && node scripts/serve.mjs _site",
+    "build:web": "node scripts/build-web.mjs",
     "test": "node --test test/*.test.js",
+    "postinstall": "node scripts/vendor.mjs",
     "dist": "electron-builder",
     "dist:win": "electron-builder --win",
     "dist:mac": "electron-builder --mac",
@@ -13,12 +17,10 @@
   },
   "author": "",
   "license": "UNLICENSED",
-  "dependencies": {
-    "pdfjs-dist": "^4.10.38"
-  },
   "devDependencies": {
     "electron": "^33.2.1",
-    "electron-builder": "^25.1.8"
+    "electron-builder": "^25.1.8",
+    "pdfjs-dist": "^4.10.38"
   },
   "productName": "Fire & Hydraulic Toolkit",
   "type": "commonjs",
@@ -30,13 +32,8 @@
       "preload.js",
       "package.json",
       "src/**/*",
-      "node_modules/pdfjs-dist/package.json",
-      "node_modules/pdfjs-dist/build/pdf.min.mjs",
-      "node_modules/pdfjs-dist/build/pdf.worker.min.mjs",
-      "node_modules/pdfjs-dist/cmaps/**",
-      "node_modules/pdfjs-dist/standard_fonts/**",
-      "!node_modules/@napi-rs/**",
-      "!node_modules/pdfjs-dist/{legacy,web,types,image_decoders}/**",
+      "!src/sw.js",
+      "!src/manifest.webmanifest",
       "!**/*.map"
     ],
     "win": {
@@ -83,5 +80,10 @@
     "portable": {
       "artifactName": "FireHydraulicToolkit-${version}-portable.exe"
     }
-  }
+  },
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/DartOutdoors/Fire.git"
+  },
+  "homepage": "https://dartoutdoors.github.io/Fire/"
 }

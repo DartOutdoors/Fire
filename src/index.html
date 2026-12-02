@@ -3,7 +3,11 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <meta http-equiv="Content-Security-Policy" content="default-src 'self' app:; img-src 'self' data: blob: app:; style-src 'self' 'unsafe-inline' app:; script-src 'self' app:; worker-src 'self' blob: app:" />
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self' app:; img-src 'self' data: blob: app:; style-src 'self' 'unsafe-inline' app:; script-src 'self' app:; worker-src 'self' blob: app:; manifest-src 'self'" />
+  <meta name="theme-color" content="#1b2129" />
+  <link rel="manifest" href="manifest.webmanifest" />
+  <link rel="icon" type="image/png" href="icons/favicon-32.png" />
+  <link rel="apple-touch-icon" href="icons/apple-touch-icon.png" />
   <title>Fire &amp; Hydraulic Toolkit</title>
   <link rel="stylesheet" href="styles.css" />
 </head>
@@ -14,9 +18,11 @@
       <div><strong>Fire &amp; Hydraulic</strong><span>Toolkit</span></div>
     </div>
     <nav id="nav"></nav>
-    <div class="sidebar-foot">v0.1 · AS 2118.1 / AS 1670.1 / AS 1670.4</div>
+    <div id="install" class="install" hidden></div>
+    <div class="sidebar-foot"><span id="version">v0.2</span> · AS 2118.1 / AS 1670.1 / AS 1670.4</div>
   </aside>
   <main id="main"></main>
+  <div id="update-bar" class="update-bar" hidden>A new version of the toolkit is available. <button class="btn small primary" id="update-now">Update now</button><button class="btn small" id="update-later">Later</button></div>
   <div id="toast" class="toast" role="status" aria-live="polite"></div>
   <script type="module" src="app.js"></script>
 </body>

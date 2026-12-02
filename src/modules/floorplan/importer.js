@@ -26,8 +26,8 @@ function b64ToBytes(b64) {
 let pdfjsPromise;
 async function pdfjs() {
   if (!pdfjsPromise) {
-    pdfjsPromise = import('../../../node_modules/pdfjs-dist/build/pdf.min.mjs').then((lib) => {
-      lib.GlobalWorkerOptions.workerSrc = new URL('../../../node_modules/pdfjs-dist/build/pdf.worker.min.mjs', import.meta.url).href;
+    pdfjsPromise = import('../../vendor/pdfjs/build/pdf.min.mjs').then((lib) => {
+      lib.GlobalWorkerOptions.workerSrc = new URL('../../vendor/pdfjs/build/pdf.worker.min.mjs', import.meta.url).href;
       return lib;
     });
   }
@@ -36,7 +36,7 @@ async function pdfjs() {
 
 export async function renderPdf(bytes, { maxPx = 5000 } = {}) {
   const lib = await pdfjs();
-  const base = new URL('../../../node_modules/pdfjs-dist/', import.meta.url).href;
+  const base = new URL('../../vendor/pdfjs/', import.meta.url).href;
   const doc = await lib.getDocument({
     data: bytes, isEvalSupported: false,
     cMapUrl: base + 'cmaps/', cMapPacked: true, standardFontDataUrl: base + 'standard_fonts/',
