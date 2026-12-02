@@ -1,6 +1,6 @@
 {
   "name": "fire-hydraulic-toolkit",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "description": "Desktop calculator suite for fire protection and hydraulic design (AS 2118.1, AS 1670.1, AS 1670.4).",
   "main": "main.js",
   "scripts": {

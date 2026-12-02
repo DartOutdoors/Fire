@@ -10,7 +10,7 @@ import { exportPng, exportCsv, openReport } from './report.js';
 import { sampleRooms } from './sample.js';
 import { designRoom, validateProject, uid } from '../../core/design.js';
 import { pointInPolygon, dist, distToSegment, polygonArea, polygonCentroid, bbox } from '../../core/geometry.js';
-import { ROOM_TYPES, DEFAULT_ROOM_TYPE } from '../../standards/roomTypes.js';
+import { ROOM_TYPES, DEFAULT_ROOM_TYPE, typeDefaults } from '../../standards/roomTypes.js';
 import { Panels } from './panels.js';
 import { ICONS } from './icons.js';
 
@@ -669,12 +669,9 @@ class Designer {
 
   // ------------------------------------------------------------------ edits
   addRoom(points) {
-    const t = ROOM_TYPES[this.lastRoomType] || ROOM_TYPES[DEFAULT_ROOM_TYPE];
+    const type = ROOM_TYPES[this.lastRoomType] ? this.lastRoomType : DEFAULT_ROOM_TYPE;
     const n = this.project.rooms.length + 1;
-    const room = {
-      id: uid('r'), name: `Room ${n}`, type: this.lastRoomType, hazard: t.hazard, detector: t.detector,
-      ambient: t.ambient, sleeping: t.sleeping, ewis: t.spk, sprinklers: true, ceilingHeight: 2.7, points,
-    };
+    const room = { id: uid('r'), name: `Room ${n}`, ...typeDefaults(type), sprinklers: true, ceilingHeight: 2.7, points };
     this.store.checkpoint();
     this.project.rooms.push(room);
     if (this.autoDesign) this.project.devices.push(...designRoom(room, this.project.rules));
@@ -715,9 +712,8 @@ class Designer {
   }
 
   setRoomType(ids, type) {
-    const t = ROOM_TYPES[type];
-    if (!t) return;
-    this.updateRooms(ids, { type, hazard: t.hazard, detector: t.detector, ambient: t.ambient, sleeping: t.sleeping, ewis: t.spk });
+    if (!ROOM_TYPES[type]) return;
+    this.updateRooms(ids, typeDefaults(type));
   }
 
   updateDevices(ids, patch) {
@@ -960,7 +956,7 @@ class Designer {
     const data = JSON.parse(text);
     if (data.app !== 'fire-hydraulic-toolkit') throw new Error('Not a Fire & Hydraulic Toolkit project file.');
     this.store.load(data, target);
-    toast(`Opened ${name}`, 'ok');
+    toast(this.store.rulesUpgraded ? `Opened ${name}. Its design rules were updated to AS 2118.1:2017 / AS 1670.1:2018 – press Design all to re-check the layout.` : `Opened ${name}`, this.store.rulesUpgraded ? 'warn' : 'ok', this.store.rulesUpgraded ? 9000 : 3200);
   }
 
   loadSample() {
@@ -981,7 +977,7 @@ function aimAtCentre(d, room) {
 }
 
 function affectsDesign(patch) {
-  return ['type', 'hazard', 'detector', 'ambient', 'sleeping', 'ewis', 'sprinklers', 'ceilingHeight', 'points'].some((k) => k in patch);
+  return ['type', 'hazard', 'detector', 'ambient', 'sleeping', 'ewis', 'sprinklers', 'ceilingHeight', 'points', 'reducedCoverage', 'process', 'sanitary'].some((k) => k in patch);
 }
 
 let designer;

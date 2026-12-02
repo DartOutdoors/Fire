@@ -1,6 +1,7 @@
 // Project state with undo / redo. The (large) background image is kept out of undo snapshots.
 
-import { defaultRules } from '../../core/design.js';
+import { defaultRules, RULES_BASIS } from '../../core/design.js';
+import { ROOM_TYPES, LEGACY_TYPES } from '../../standards/roomTypes.js';
 
 export const FILE_VERSION = 1;
 
@@ -23,13 +24,32 @@ export function normaliseProject(p) {
   const base = newProject();
   const out = { ...base, ...p, meta: { ...base.meta, ...(p.meta || {}) }, settings: { ...base.settings, ...(p.settings || {}) } };
   const r = base.rules, pr = p.rules || {};
-  out.rules = {
-    hazards: { ...r.hazards, ...(pr.hazards || {}) },
-    detectors: { ...r.detectors, ...(pr.detectors || {}) },
-    speakers: { ...r.speakers, ...(pr.speakers || {}) },
+  const current = pr.basis === RULES_BASIS;
+  // Rules saved before the AS 2118.1:2017 / AS 1670.1:2018 check are replaced by the current defaults.
+  out.rules = current ? {
+    ...r, ...pr,
+    hazards: Object.fromEntries(Object.entries(r.hazards).map(([k, v]) => [k, { ...v, ...((pr.hazards || {})[k] || {}) }])),
+    lhReduced: { ...r.lhReduced, ...(pr.lhReduced || {}) },
+    processes: { ...r.processes, ...(pr.processes || {}) },
+    detectors: Object.fromEntries(Object.entries(r.detectors).map(([k, v]) => [k, { ...v, ...((pr.detectors || {})[k] || {}) }])),
+    speakers: Object.fromEntries(Object.entries(r.speakers).map(([k, v]) => [k, { ...v, ...((pr.speakers || {})[k] || {}) }])),
     ewis: { ...r.ewis, ...(pr.ewis || {}) },
-  };
-  out.rooms = (p.rooms || []).map((rm) => ({ sprinklers: true, ewis: true, detector: 'smoke', ceilingHeight: 2.7, ambient: 50, sleeping: false, hazard: 'LH', ...rm }));
+  } : r;
+  out.rulesUpgraded = !current && !!p.rules;
+  out.rooms = (p.rooms || []).map((rm) => {
+    const room = { sprinklers: true, ewis: true, detector: 'smoke', ceilingHeight: 2.7, ambient: 50, sleeping: false, hazard: 'LH', ...rm };
+    if (!current) {
+      const type = ROOM_TYPES[room.type] && !LEGACY_TYPES[room.type] ? room.type : LEGACY_TYPES[room.type];
+      const t = ROOM_TYPES[type];
+      if (t) {
+        room.type = type;
+        if (room.reducedCoverage === undefined) room.reducedCoverage = !!t.reducedCoverage && room.hazard === 'LH';
+        if (room.sanitary === undefined) room.sanitary = !!t.sanitary;
+        if (room.process === undefined && room.hazard === 'HHP') room.process = t.process || null;
+      }
+    }
+    return room;
+  });
   out.devices = p.devices || [];
   return out;
 }
@@ -88,6 +108,8 @@ export class Store {
 
   load(project, filePath = null) {
     this.project = normaliseProject(project);
+    this.rulesUpgraded = !!this.project.rulesUpgraded;
+    delete this.project.rulesUpgraded;
     this.undoStack = []; this.redoStack = [];
     this.dirty = false;
     this.filePath = filePath;

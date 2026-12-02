@@ -1,27 +1,35 @@
-// EWIS (Emergency Warning & Intercommunication System) loudspeaker design – based on the
-// performance requirements of AS 1670.4 (sound systems & intercom systems for emergency
-// purposes):
-//   • sound pressure level ≥ 65 dB(A) and ≥ 10 dB(A) above ambient noise
-//   • ≥ 75 dB(A) at the bed head in sleeping areas
-//   • not more than 105 dB(A) anywhere people normally are
-//   • speech intelligibility STI ≥ 0.5 (verify by measurement at commissioning)
-// The coverage model below is a direct-field, inverse-square estimate with an off-axis
-// roll-off. It ignores reverberant gain, so it is normally conservative for SPL – but it
-// says nothing about intelligibility in reverberant spaces. Confirm with an acoustic model
-// or commissioning measurements.
+// Emergency warning loudspeaker design.
+// Sound level criteria are from AS 1670.1:2018 Cl 3.22.3 (audibility of signals):
+//   • minimum SPL ≥ 75 dB(A) and ≥ 10 dB above the typical ambient SPL, throughout each acoustically separate space
+//   • maximum SPL ≤ 105 dB(A)
+//   • difference between minimum and maximum SPL within a space ≤ 15 dB
+//   • visual alarm devices where the background noise is above 85 dB(A) (Cl 3.22.4(b)(i))
+// Layout guidance from Cl 3.22.3 Note / 3.22.5: ~120° loudspeakers on a grid of twice the ceiling
+// height, with loudspeakers near walls at a distance equal to the ceiling height. Intelligibility
+// (CIS ≥ 0.7 / STI ≥ 0.5, Cl 3.22.5) need not be measured where speakers are no further apart than
+// twice their mounting height and the other conditions of Cl 3.22.5 are met.
+// AS 1670.4 (EWIS) has not been checked against these values – confirm any additional EWIS requirements.
+//
+// The coverage model is a direct-field, inverse-square estimate with an off-axis roll-off. It ignores
+// reverberant gain, so it is normally conservative for SPL.
+
+export const STANDARD = 'AS 1670.1:2018 Cl 3.22';
 
 export const EWIS_RULES = {
-  minSpl: 65,
-  minSplSleeping: 75,
-  aboveAmbient: 10,
-  maxSpl: 105,
+  minSpl: 75,              // Cl 3.22.3(a)
+  minSplSleeping: 75,      // Cl 3.22.3(a) applies everywhere; kept separate so it can be raised if required
+  aboveAmbient: 10,        // Cl 3.22.3(a)
+  maxSpl: 105,             // Cl 3.22.3(a)
+  maxSpread: 15,           // Cl 3.22.3(c)
+  vadAbove: 85,            // Cl 3.22.4(b)(i) – visual alarm devices above this background noise
+  spacingFactor: 2,        // Cl 3.22.5(c) – speakers not further apart than 2 × mounting height
   earHeight: 1.5,          // standing listener, m
   earHeightSleeping: 0.6,  // bed head, m
-  amplifierSpare: 0.25,    // spare amplifier capacity allowance (25 %)
+  amplifierSpare: 0.25,    // spare amplifier capacity allowance (25 %) – design practice, not from AS 1670.1
 };
 
 export const SPEAKERS = {
-  ceiling: { label: 'Ceiling speaker', short: 'SP', sensitivity: 90, dispersion: 110, taps: [0.5, 1, 2, 3, 6] },
+  ceiling: { label: 'Ceiling speaker', short: 'SP', sensitivity: 90, dispersion: 120, taps: [0.5, 1, 2, 3, 6] },
   horn:    { label: 'Horn speaker',    short: 'HN', sensitivity: 105, dispersion: 60, taps: [1, 2, 4, 8, 15] },
 };
 

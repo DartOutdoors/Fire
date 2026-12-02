@@ -4,7 +4,7 @@ import { h, fmt, esc, ask } from '../../core/ui.js';
 import { polygonArea, bbox, isRectangle } from '../../core/geometry.js';
 import { hydraulicSummary, ewisSummary, detectorSummary, defaultRules } from '../../core/design.js';
 import { ROOM_TYPES } from '../../standards/roomTypes.js';
-import { HAZARD_ORDER } from '../../standards/sprinklers.js';
+import { HAZARD_ORDER, effectiveHazard, PROCESS_OCCUPANCIES, DEFAULT_PROCESS, LH_REDUCED_COVERAGE_ROOMS } from '../../standards/sprinklers.js';
 import { HAZARD_COLORS } from './render.js';
 
 const NCC_CLASSES = ['', '1a', '1b', '2', '3', '4', '5', '6', '7a', '7b', '8', '9a', '9b', '9c'];
@@ -148,8 +148,24 @@ export class Panels {
         this.field('Hazard class (AS 2118.1)', this.select('room-hazard', same('hazard'), HAZARD_ORDER.map((k) => [k, k]), (v) => set({ hazard: v }))),
         this.field('Ceiling height', this.num('room-ch', same('ceilingHeight'), (v) => set({ ceilingHeight: Math.max(1.8, v) }), { unit: 'm' }))),
     );
-    const hz = d.project.rules.hazards[same('hazard')];
-    if (hz) wrap.append(h('p', { class: 'muted small' }, `${hz.label}: ${hz.density} mm/min over ${hz.aor} m² · ≤ ${hz.maxArea} m²/head · ≤ ${hz.maxSpacing} m spacing · ≤ ${hz.maxWall} m to wall`));
+    const hazard = same('hazard');
+    if (hazard === 'LH') {
+      wrap.append(this.check('room-reduced', same('reducedCoverage'), 'Reduced coverage (AS 2118.1 Cl 9.4.3)', (v) => set({ reducedCoverage: v })),
+        h('p', { class: 'muted small' }, `Required in LH buildings for ${LH_REDUCED_COVERAGE_ROOMS}.`));
+    }
+    if (hazard === 'HHP') {
+      const procs = d.project.rules.processes || PROCESS_OCCUPANCIES;
+      const cur = rooms.every((r) => (r.process || DEFAULT_PROCESS) === (rooms[0].process || DEFAULT_PROCESS)) ? (rooms[0].process || DEFAULT_PROCESS) : null;
+      wrap.append(this.field('Process occupancy (Table 11.3.4.3)', this.select('room-process', cur, Object.entries(procs).map(([k, o]) => [k, `${o.label} – ${o.density} mm/min / ${o.area} m²`]), (v) => set({ process: v }))));
+    }
+    if (hazard) {
+      const hz = effectiveHazard(d.project.rules, rooms[0]);
+      const basis = hz.method === 'heads' ? (hz.flowPerHead ? `${hz.heads} heads × ${hz.flowPerHead} L/min` : `${hz.heads} heads @ ${hz.minPressure} kPa`)
+        : hz.method === 'density' ? `${hz.density} mm/min over ${hz.designArea} m²` : 'storage design – not calculated';
+      wrap.append(h('p', { class: 'muted small' }, `${hz.label}${hz.reduced ? ' (reduced coverage)' : ''}: ${basis} · ≤ ${hz.maxArea} m²/head · ≤ ${hz.maxSpacing} m spacing · ≤ ${hz.maxWall} m to wall`));
+      const t = ROOM_TYPES[same('type')];
+      if (t && t.hazard !== hazard) wrap.append(h('p', { class: 'note' }, `${t.label} is normally ${t.hazard} (${t.ref}). Check the classification.`));
+    }
 
     wrap.append(
       h('h4', {}, 'Systems'),
@@ -274,22 +290,22 @@ export class Panels {
     wrap.append(h('h4', {}, 'Sprinkler design basis'));
     if (!hy.rows.length) wrap.append(h('p', { class: 'muted' }, 'No sprinkler-protected rooms yet.'));
     for (const x of hy.rows) {
+      const kv = x.notCalculated ? [['Design basis', x.basis]] : [
+        ['Design basis', x.basis],
+        ...(x.method === 'density' ? [['Density / design area', `${fmt(x.density, 1)} mm/min over ${fmt(x.designArea, 0)} m²`], ['Area per head (max in layout)', `${fmt(x.areaPerHead, 1)} m²`]] : []),
+        ['Sprinklers in design', x.designHeads],
+        [`Per sprinkler (K${x.kFactor})`, `${fmt(x.qHead, 1)} L/min @ ${fmt(x.pHead, 0)} kPa`],
+        ['Governed by', x.governedBy],
+        ['Sprinkler demand', `${fmt(x.flowLmin, 0)} L/min (${fmt(x.flowLs, 2)} L/s)`],
+        ['Duration', `${x.duration} min`],
+        ['Water storage (+20 %)', `${fmt(x.storage, 1)} m³`],
+      ];
       wrap.append(h('div', { class: `hy-card ${x === hy.governing ? 'gov' : ''}` },
         h('div', { class: 'hy-head' }, h('span', { class: 'swatch', style: { background: HAZARD_COLORS[x.hazard] } }), h('b', {}, x.label), x === hy.governing ? h('span', { class: 'badge warn' }, 'governs') : null),
-        h('table', { class: 'kv' },
-          ...[
-            ['Design density', `${fmt(x.density, 2)} mm/min`],
-            ['Area of operation', `${fmt(x.aor, 0)} m²`],
-            ['Area per head (max in layout)', `${fmt(x.areaPerHead, 1)} m²`],
-            ['Heads in AOR', x.heads],
-            [`Flow per head (K${x.kFactor})`, `${fmt(x.qHead, 1)} L/min @ ${fmt(x.pHead, 2)} bar`],
-            ['Governed by', x.governedBy],
-            ['Sprinkler demand', `${fmt(x.flowLmin, 0)} L/min (${fmt(x.flowLs, 2)} L/s)`],
-            ['Duration / volume', `${x.duration} min · ${fmt(x.volume, 1)} m³`],
-          ].map(([k, v]) => h('tr', {}, h('td', {}, k), h('td', {}, String(v))))),
+        h('table', { class: 'kv' }, ...kv.map(([k, v]) => h('tr', {}, h('td', {}, k), h('td', {}, String(v))))),
         x.note ? h('p', { class: 'note' }, x.note) : null));
     }
-    if (hy.rows.length) wrap.append(h('p', { class: 'muted small' }, 'Estimate at the sprinklers only – add imbalance, friction (see Pipe Friction calculator), static head and hose/hydrant allowances in the full hydraulic calculation.'));
+    if (hy.rows.length) wrap.append(h('p', { class: 'muted small' }, 'Estimate at the design sprinklers only (AS 2118.1:2017). The full hydraulic calculation (Section 14) adds imbalance, pipe friction (see Pipe Friction calculator), static head and any hydrant / hose demand (Cl 9.3.3, 10.3.2). In fire-separated areas with fewer sprinklers than the design number, the smaller number applies (Cl 10.2.2).'));
 
     wrap.append(h('h4', {}, 'EWIS amplifier'));
     if (ew.count) {
@@ -343,26 +359,44 @@ export class Panels {
       d.store.emit('change');
     };
 
-    const hzCols = [['density', 'Density mm/min', 0.25], ['aor', 'AOR m²', 1], ['maxArea', 'Max m²/head', 0.5], ['maxSpacing', 'Max spacing m', 0.1], ['maxWall', 'Max to wall m', 0.05], ['kFactor', 'K', 1], ['minPressure', 'Min bar', 0.05], ['duration', 'Min', 5]];
+    const hzCols = [['heads', 'Design heads', 1], ['flowPerHead', 'L/min per head', 5], ['minPressure', 'Min kPa', 5], ['kFactor', 'K', 1], ['maxArea', 'Max m²/head', 0.5], ['maxSpacing', 'Max spacing m', 0.1], ['maxWall', 'Max to wall m', 0.05], ['minSpacing', 'Min spacing m', 0.1], ['duration', 'Duration min', 5]];
+    const cell = (k, c, st) => {
+      const v = p.rules.hazards[k][c];
+      if (v === undefined || v === null) return h('td', { class: 'na' }, c === 'duration' && k.startsWith('HH') ? 'T 11.6.6' : '—');
+      return h('td', {}, this.num(`hz-${k}-${c}`, v, (nv) => ruleChange((r) => { r.hazards[k][c] = nv; }), { step: st }));
+    };
     const hzTable = h('table', { class: 'rules' },
       h('tr', {}, h('th', {}, 'Hazard'), ...hzCols.map(([, l]) => h('th', {}, l))),
-      ...HAZARD_ORDER.map((k) => h('tr', {}, h('td', {}, k),
-        ...hzCols.map(([c, , st]) => h('td', {}, this.num(`hz-${k}-${c}`, p.rules.hazards[k][c], (v) => ruleChange((r) => { r.hazards[k][c] = v; }), { step: st }))))));
-    wrap.append(h('h4', {}, 'Sprinklers (AS 2118.1)'), h('div', { class: 'scroll-x' }, hzTable));
+      ...HAZARD_ORDER.map((k) => h('tr', {}, h('td', {}, k), ...hzCols.map(([c, , st]) => cell(k, c, st)))));
+    const red = p.rules.lhReduced;
+    const redRow = h('div', { class: 'grid3' },
+      this.field('LH reduced m²/head', this.num('lhr-area', red.maxArea, (v) => ruleChange((r) => { r.lhReduced.maxArea = v; }), { step: 0.5 })),
+      this.field('spacing m', this.num('lhr-sp', red.maxSpacing, (v) => ruleChange((r) => { r.lhReduced.maxSpacing = v; }), { step: 0.1 })),
+      this.field('to wall m', this.num('lhr-wall', red.maxWall, (v) => ruleChange((r) => { r.lhReduced.maxWall = v; }), { step: 0.05 })));
+    const procTable = h('table', { class: 'rules' },
+      h('tr', {}, h('th', {}, 'HHP process occupancy (Table 11.3.4.3)'), h('th', {}, 'mm/min'), h('th', {}, 'Area m²')),
+      ...Object.entries(p.rules.processes).map(([k, o]) => h('tr', {}, h('td', { class: 'wrap' }, o.label),
+        h('td', {}, this.num(`pr-${k}-d`, o.density, (v) => ruleChange((r) => { r.processes[k].density = v; }), { step: 0.5 })),
+        h('td', {}, this.num(`pr-${k}-a`, o.area, (v) => ruleChange((r) => { r.processes[k].area = v; }), { step: 10 })))));
+    wrap.append(h('h4', {}, 'Sprinklers (AS 2118.1:2017)'),
+      h('p', { class: 'muted small' }, 'LH: 6 heads at ≥ 70 kPa (Cl 9.2). OH: 6 / 12 / 18 / 30 heads at ≥ 60 L/min (Table 10.2.2). HHP: density over design area by process (Table 11.3.4.3), 12 m²/head up to 10 mm/min, 9 m² above (Table 11.4.2), ≥ 50 kPa (Cl 14.13). Storage volume = flow × duration × 1.2.'),
+      h('div', { class: 'scroll-x' }, hzTable), redRow, h('div', { class: 'scroll-x' }, procTable));
 
     const dCols = [['maxSpacing', 'Max spacing m'], ['maxWall', 'Max to wall m'], ['maxRadius', 'Max radius m'], ['minWall', 'Min to wall m'], ['maxHeight', 'Review above m']];
-    wrap.append(h('h4', {}, 'Detectors (AS 1670.1)'), h('div', { class: 'scroll-x' }, h('table', { class: 'rules' },
+    wrap.append(h('h4', {}, 'Detectors (AS 1670.1:2018)'), h('p', { class: 'muted small' }, 'Heat Cl 4.1.2 / 4.1.4: 5 m radius, 7 m spacing, 0.3–3.5 m to walls. Smoke Cl 5.1.2 / 5.1.4: 7 m radius, 10 m spacing, 0.3–5 m to walls, ≤ 12 m high (Cl 5.1.1). Keep 0.4 m (heat) / 0.9 m (smoke) from air-supply openings – not modelled.'), h('div', { class: 'scroll-x' }, h('table', { class: 'rules' },
       h('tr', {}, h('th', {}, 'Type'), ...dCols.map(([, l]) => h('th', {}, l))),
       ...Object.keys(p.rules.detectors).map((k) => h('tr', {}, h('td', {}, k),
         ...dCols.map(([c]) => h('td', {}, this.num(`det-${k}-${c}`, p.rules.detectors[k][c], (v) => ruleChange((r) => { r.detectors[k][c] = v; }), { step: 0.1 }))))))));
 
     const ew = p.rules.ewis;
-    wrap.append(h('h4', {}, 'EWIS (AS 1670.4)'),
+    wrap.append(h('h4', {}, 'Emergency warning (AS 1670.1:2018 Cl 3.22)'), h('p', { class: 'muted small' }, '≥ 75 dB(A) and ≥ 10 dB above ambient, ≤ 105 dB(A), ≤ 15 dB variation within a space (Cl 3.22.3); visual alarms above 85 dB(A) ambient (Cl 3.22.4); ceiling speakers ≤ 2 × mounting height apart (Cl 3.22.5). AS 1670.4 not yet checked.'),
       h('div', { class: 'grid2' },
         this.field('Min SPL', this.num('ew-min', ew.minSpl, (v) => ruleChange((r) => { r.ewis.minSpl = v; }), { step: 1, unit: 'dB(A)' })),
         this.field('Sleeping areas', this.num('ew-sleep', ew.minSplSleeping, (v) => ruleChange((r) => { r.ewis.minSplSleeping = v; }), { step: 1, unit: 'dB(A)' })),
         this.field('Above ambient', this.num('ew-amb', ew.aboveAmbient, (v) => ruleChange((r) => { r.ewis.aboveAmbient = v; }), { step: 1, unit: 'dB' })),
         this.field('Max SPL', this.num('ew-max', ew.maxSpl, (v) => ruleChange((r) => { r.ewis.maxSpl = v; }), { step: 1, unit: 'dB(A)' })),
+        this.field('Max variation', this.num('ew-spread', ew.maxSpread, (v) => ruleChange((r) => { r.ewis.maxSpread = v; }), { step: 1, unit: 'dB' })),
+        this.field('Spacing ≤', this.num('ew-sf', ew.spacingFactor, (v) => ruleChange((r) => { r.ewis.spacingFactor = v; }), { step: 0.25, unit: '× height' })),
         this.field('Ear height', this.num('ew-ear', ew.earHeight, (v) => ruleChange((r) => { r.ewis.earHeight = v; }), { step: 0.1, unit: 'm' })),
         this.field('Amplifier spare', this.num('ew-spare', ew.amplifierSpare * 100, (v) => ruleChange((r) => { r.ewis.amplifierSpare = v / 100; }), { step: 5, unit: '%' }))));
     const sCols = [['sensitivity', 'Sensitivity dB 1W/1m', 1], ['dispersion', 'Dispersion °', 5]];

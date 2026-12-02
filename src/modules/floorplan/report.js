@@ -98,8 +98,10 @@ export async function reportHtml(project, validation, layers) {
       <td>${r.ewis ? st.speakers : 'n/a'}</td><td>${r.ewis ? `${st.splTarget} / ${fmt(st.splMin, 1)}` : '—'}</td></tr>`;
   }).join('');
 
-  const hyRows = hy.rows.map((x) => `<tr><td>${esc(x.label)}</td><td>${fmt(x.density, 2)}</td><td>${fmt(x.aor, 0)}</td><td>${fmt(x.areaPerHead, 1)}</td><td>${x.heads}</td>
-    <td>K${x.kFactor}</td><td>${fmt(x.qHead, 1)}</td><td>${fmt(x.pHead, 2)}</td><td>${x.governedBy}</td><td><b>${fmt(x.flowLmin, 0)}</b> (${fmt(x.flowLs, 1)} L/s)</td><td>${x.duration}</td><td>${fmt(x.volume, 1)}</td></tr>`).join('');
+  const hyRows = hy.rows.map((x) => x.notCalculated
+    ? `<tr><td>${esc(x.label)}</td><td colspan="8">${esc(x.basis)}</td></tr>`
+    : `<tr><td>${esc(x.label)}</td><td>${esc(x.basis)}</td><td>${x.designHeads}</td><td>K${x.kFactor}</td><td>${fmt(x.qHead, 1)}</td><td>${fmt(x.pHead, 0)}</td>
+    <td><b>${fmt(x.flowLmin, 0)}</b> (${fmt(x.flowLs, 1)} L/s)</td><td>${x.duration}</td><td>${fmt(x.storage, 1)}</td></tr>`).join('');
 
   const ewRows = ew.groups.map((g) => `<tr><td>${g.model === 'horn' ? 'Horn speaker (wall)' : 'Ceiling speaker'}</td><td>${g.tap} W</td><td>${g.count}</td><td>${fmt(g.watts, 1)} W</td></tr>`).join('');
 
@@ -141,21 +143,22 @@ export async function reportHtml(project, validation, layers) {
 <img class="plan" src="${png}" alt="Plan" />
 <h2 class="pb">Room schedule</h2>
 <table><tr><th>Room</th><th>Area m²</th><th>Hazard</th><th>Ceiling m</th><th>Sprinklers</th><th>m²/head</th><th>Detection</th><th>Speakers</th><th>SPL target / min dB(A)</th></tr>${roomRows}</table>
-<h2>Sprinkler design basis (AS 2118.1)</h2>
-<table><tr><th>Hazard</th><th>Density mm/min</th><th>AOR m²</th><th>m²/head</th><th>Heads in AOR</th><th>K</th><th>q/head L/min</th><th>P/head bar</th><th>Governed by</th><th>Design flow L/min</th><th>Duration min</th><th>Volume m³</th></tr>${hyRows || '<tr><td colspan="12">No sprinkler-protected rooms.</td></tr>'}</table>
-<p class="note">Design flow = heads in the AOR × flow per head (the larger of density × area per head, or K√P<sub>min</sub>). This is a density/area estimate at the sprinklers only: it excludes hydraulic imbalance, pipe friction, static head, hose / hydrant allowances and valve losses. A full hydraulic calculation of the most hydraulically demanding area is required.</p>
-<h2>EWIS (AS 1670.4)</h2>
+<h2>Sprinkler design basis (AS 2118.1:2017)</h2>
+<table><tr><th>Hazard</th><th>Design basis</th><th>Sprinklers in design</th><th>K</th><th>q/head L/min</th><th>P/head kPa</th><th>Design flow L/min</th><th>Duration min</th><th>Storage m³ (+20%)</th></tr>${hyRows || '<tr><td colspan="9">No sprinkler-protected rooms.</td></tr>'}</table>
+<p class="note">Light Hazard: 6 most unfavourable sprinklers at ≥ 70 kPa (Cl 9.2). Ordinary Hazard: 6 / 12 / 18 / 30 sprinklers at ≥ 60 L/min each (Cl 10.2, Table 10.2.2). High Hazard process: design density over design area (Table 11.3.4.3), ≥ 50 kPa at every sprinkler (Cl 14.13), duration per Table 11.6.6. Storage = flow × duration × 1.2 (Cl 9.3.2, 10.3.1.2). These figures are at the design sprinklers only – the full hydraulic calculation (Section 14) adds hydraulic imbalance, pipe friction, static head, valve losses and any hydrant / hose demand.</p>
+<h2>Emergency warning speakers (AS 1670.1:2018 Cl 3.22)</h2>
 <table><tr><th>Speaker</th><th>Tap</th><th>Qty</th><th>Load</th></tr>${ewRows || '<tr><td colspan="4">No speakers.</td></tr>'}
 <tr><th colspan="3">Total connected load</th><th>${fmt(ew.watts, 1)} W</th></tr>
 <tr><th colspan="3">Recommended amplifier capacity (+${Math.round(ew.spare * 100)} % spare)</th><th>${fmt(ew.amplifier, 0)} W</th></tr></table>
-<p class="note">SPL predicted with a direct-field model (ceiling speakers aimed down; horns wall-mounted ≤ 3 m high, aimed into the room, 15° down-tilt). Reflected sound is ignored, so levels are normally conservative – most noticeably in small hard-surfaced rooms, where fewer speakers may suffice. Criteria: ≥65 dB(A) and ≥10 dB(A) above ambient, ≥75 dB(A) at the bed head in sleeping areas, ≤105 dB(A). Speech intelligibility (STI ≥ 0.5) must be confirmed at commissioning.</p>
-<h2>Detection (AS 1670.1)</h2>
+<p class="note">SPL predicted with a direct-field model (ceiling speakers aimed down; horns wall-mounted ≤ 3 m high, aimed into the room, 15° down-tilt). Reflected sound is ignored, so levels are normally conservative – most noticeably in small hard-surfaced rooms, where fewer speakers may suffice. Criteria (AS 1670.1:2018 Cl 3.22.3): ≥ 75 dB(A) and ≥ 10 dB above ambient, ≤ 105 dB(A), ≤ 15 dB variation within a space; visual alarm devices where ambient exceeds 85 dB(A) (Cl 3.22.4). Ceiling speakers are spaced at not more than twice the mounting height (Cl 3.22.5); speech intelligibility (CIS ≥ 0.7 / STI ≥ 0.5) must be confirmed at commissioning. AS 1670.4 requirements have not been checked by this tool.</p>
+<h2>Detection (AS 1670.1:2018)</h2>
 <table><tr><th>Type</th><th>Qty</th><th>Max spacing</th><th>Max to wall</th><th>Max radius</th></tr>
-${['smoke', 'heat'].map((k) => { const r = project.rules.detectors[k]; return `<tr><td>${esc(r.label)}</td><td>${det[k]}</td><td>${r.maxSpacing} m</td><td>${r.maxWall} m</td><td>${r.maxRadius} m</td></tr>`; }).join('')}</table>
+${['smoke', 'heat'].map((k) => { const r = project.rules.detectors[k]; return `<tr><td>${esc(r.label)}</td><td>${det[k]}</td><td>${r.maxSpacing} m</td><td>${r.minWall}–${r.maxWall} m</td><td>${r.maxRadius} m</td></tr>`; }).join('')}</table>
+<p class="note">Heat: Cl 4.1.2, 4.1.4. Smoke: Cl 5.1.2, 5.1.4; point smoke detectors not above 12 m (Cl 5.1.1). Detectors must also be kept 0.4 m (heat) / 0.9 m (smoke) from air-supply openings, which this tool does not model. Sanitary spaces under 3.5 m² opening off a protected area need no detector (Cl 3.28(f)).</p>
 <h2>Compliance check</h2>
 <table><tr><th>Room</th><th>System</th><th>Level</th><th>Issue</th></tr>${issueRows}</table>
 ${m.notes ? `<h2>Notes</h2><p>${esc(m.notes).replace(/\n/g, '<br>')}</p>` : ''}
-<p class="note" style="margin-top:24px">Generated by Fire &amp; Hydraulic Toolkit. This is a preliminary design aid. Layouts assume flat, unobstructed ceilings and are based on the rule values set in the project (editable in Project &amp; rules). Obstructions, beams, bulkheads, ceiling slopes, voids, concealed spaces, sprinkler type listings, BCA / NCC requirements and any fire engineered performance solution must be checked by a competent fire protection designer against the current editions of AS 2118.1, AS 1670.1 and AS 1670.4.</p>
+<p class="note" style="margin-top:24px">Generated by Fire &amp; Hydraulic Toolkit. This is a preliminary design aid. Layouts assume flat, unobstructed ceilings and are based on the rule values set in the project (editable in Project &amp; rules). Obstructions, beams, bulkheads, ceiling slopes, voids, concealed spaces, sprinkler type listings, BCA / NCC requirements and any fire engineered performance solution must be checked by a competent fire protection designer against AS 2118.1:2017, AS 1670.1:2018 and AS 1670.4.</p>
 </body></html>`;
 }
 

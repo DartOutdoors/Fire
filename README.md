@@ -3,9 +3,9 @@
 **Live app: https://dartoutdoors.github.io/Fire/**
 
 A desktop calculator suite for fire protection and hydraulic design, built to grow one tool at a time.
-Australian Standards basis: **AS 2118.1** (sprinklers), **AS 1670.1** (detection), **AS 1670.4** (EWIS).
+Standards basis: **AS 2118.1:2017** (sprinklers) and **AS 1670.1:2018** (detection and warning sound levels), checked clause by clause. AS 1670.4 (EWIS) has not yet been checked.
 
-## What it does (v0.1)
+## What it does
 
 ### Floor Plan Designer
 1. **Import a floor plan** – PDF (any page) or image (PNG/JPG/…), or skip it and draw on the grid.
@@ -13,11 +13,11 @@ Australian Standards basis: **AS 2118.1** (sprinklers), **AS 1670.1** (detection
 3. **Draw rooms** over the plan – rectangles or polygons (snaps to grid, corners and walls).
 4. **Describe each room** – room / occupancy type (sets defaults), hazard class, ceiling height, detection type, EWIS on/off, ambient noise, sleeping area.
 5. **Design** – devices are laid out automatically:
-   - **Sprinklers** to the hazard class limits: max area per head, max spacing, max distance to wall.
-   - **Smoke / heat detectors** to the max spacing, wall distance and coverage radius.
-   - **EWIS speakers** sized from a sound-level model: ≥ 65 dB(A) and ≥ 10 dB(A) above ambient, ≥ 75 dB(A) at the bed head, ≤ 105 dB(A). Ceiling speakers in normal rooms; wall-mounted aimed horns in noisy, high-ceiling or large spaces.
+   - **Sprinklers** (AS 2118.1:2017): LH ≤ 21 m² / 4.8 m / 2.4 m to walls, or 12 m² / 4.2 m / 2.1 m reduced coverage (Cl 9.4); OH ≤ 12 m² / 4.2 m / 2.1 m (Cl 10.4); HH process ≤ 12 or 9 m² / 3.7 m (Cl 11.4); ≥ 2 m apart, ≥ 100 mm from walls.
+   - **Smoke / heat detectors** (AS 1670.1:2018): smoke – every point within 7 m, ≤ 10 m apart, 0.3–5 m from walls; heat – 5 m, 7 m, 0.3–3.5 m. Sanitary spaces under 3.5 m² exempt.
+   - **Warning speakers** (AS 1670.1:2018 Cl 3.22): ≥ 75 dB(A) and ≥ 10 dB above ambient, ≤ 105 dB(A), ≤ 15 dB variation, spaced ≤ 2 × ceiling height. Ceiling speakers in normal rooms; wall-mounted aimed horns in noisy, high-ceiling or large spaces; visual alarms flagged above 85 dB(A).
 6. **Fine-tune** – drag, add or delete devices. The live checker flags anything non-compliant on the plan (red dots mark uncovered areas) and lists the issues.
-7. **Results** – sprinkler design basis per hazard (density, AOR, heads operating, flow / pressure per head, demand, duration, volume), EWIS amplifier load (+25 % spare), detector counts.
+7. **Results** – sprinkler design basis per hazard to the AS 2118.1:2017 method (LH 6 heads at 70 kPa; OH 6/12/18/30 heads at 60 L/min; HHP density over area), flow and pressure per head, demand, duration and storage (+20 %); amplifier load (+25 % spare); detector counts.
 8. **Export** – printable design report (Print → Save as PDF), PNG plan image, CSV device schedule. Projects save as `.fhd` files (plan image included).
 
 All rule values are editable per project (*Project & rules* tab), so the tool keeps up with new editions of the standards or project-specific requirements.
@@ -103,7 +103,8 @@ Scroll to zoom; drag empty space to pan; Shift-click / Shift-drag to select seve
 - Standard-coverage spray sprinklers and point detectors on **flat, unobstructed ceilings**. Beams, bulkheads, sloping ceilings, ceiling / floor voids, obstructions and concealed spaces are not modelled.
 - The sprinkler demand is a **density/area estimate at the sprinklers**. It excludes imbalance, pipe friction, static head, hose / hydrant allowances and valve losses, so a full hydraulic calculation is still required.
 - Speaker levels use a **direct-field** model (reflected sound ignored), which is normally conservative. Speech intelligibility (STI ≥ 0.5) must be verified at commissioning.
-- Hazard classes per room type are typical examples only. Confirm against AS 2118.1 for the actual use and fire load.
+- Room-type hazard classes follow AS 2118.1 Appendix A. Confirm the classification for the actual use and fire load; the app warns where a room's hazard differs from its type's usual class.
+- High Hazard storage needs a specialist storage design (AS 2118.1 Cl 11.5–11.6) and is not calculated. Detector clearances from air-supply openings (0.4 m heat / 0.9 m smoke) are not modelled.
 - **Default rule values must be confirmed against the current editions of the standards.** This is a design aid; final designs need review by a competent fire protection designer.
 
 ## Project structure

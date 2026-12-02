@@ -1,38 +1,63 @@
-// Room / occupancy presets. Choosing a room type fills in sensible defaults which can be
-// overridden per room. Hazard classifications follow the typical examples in AS 2118.1 –
-// always confirm the classification for the actual use and fire load.
+// Room / occupancy presets. Choosing a room type fills in defaults which can be overridden per room.
 //
-//  hazard     AS 2118.1 hazard class key
-//  detector   'smoke' | 'heat' | 'none'
-//  ambient    typical ambient noise, dB(A)
-//  sleeping   sleeping area (EWIS 75 dB(A) at bed head)
-//  spk        whether EWIS speakers are normally placed in the room
+//  hazard           AS 2118.1:2017 hazard class – from the occupancy lists in Appendix A
+//  reducedCoverage  LH reduced coverage applies – AS 2118.1 Cl 9.4.3 (12 m², 4.2 m, 2.1 m)
+//  process          HHP process occupancy key (AS 2118.1 Table 11.3.4.3)
+//  detector         'smoke' | 'heat' | 'none' – AS 1670.1:2018 Appendix M guidance
+//  sanitary         WC / shower / bathroom – no detector needed under 3.5 m² (AS 1670.1 Cl 3.28(f))
+//  ambient          typical ambient noise, dB(A) (estimate – measure where it matters)
+//  sleeping         sleeping area
+//  spk              emergency warning speakers normally placed in the room
+//  ref              where the classification comes from
 
 export const ROOM_TYPES = {
-  office:     { label: 'Office / open plan',          hazard: 'LH',  detector: 'smoke', ambient: 50, sleeping: false, spk: true },
-  meeting:    { label: 'Meeting / boardroom',         hazard: 'LH',  detector: 'smoke', ambient: 45, sleeping: false, spk: true },
-  corridor:   { label: 'Corridor / passage',          hazard: 'LH',  detector: 'smoke', ambient: 50, sleeping: false, spk: true },
-  lobby:      { label: 'Lobby / foyer / reception',   hazard: 'LH',  detector: 'smoke', ambient: 55, sleeping: false, spk: true },
-  living:     { label: 'Residential living / dining', hazard: 'LH',  detector: 'smoke', ambient: 45, sleeping: false, spk: true },
-  bedroom:    { label: 'Bedroom (sleeping area)',     hazard: 'LH',  detector: 'smoke', ambient: 35, sleeping: true,  spk: true },
-  hotelroom:  { label: 'Hotel / boarding room',       hazard: 'LH',  detector: 'smoke', ambient: 40, sleeping: true,  spk: true },
-  ward:       { label: 'Hospital / aged-care ward',   hazard: 'LH',  detector: 'smoke', ambient: 45, sleeping: true,  spk: true },
-  classroom:  { label: 'Classroom',                   hazard: 'LH',  detector: 'smoke', ambient: 55, sleeping: false, spk: true },
-  bathroom:   { label: 'Bathroom / toilet / ensuite', hazard: 'LH',  detector: 'none',  ambient: 45, sleeping: false, spk: false },
-  stair:      { label: 'Fire-isolated stair',         hazard: 'LH',  detector: 'smoke', ambient: 45, sleeping: false, spk: true },
-  restaurant: { label: 'Restaurant / café dining',    hazard: 'LH',  detector: 'smoke', ambient: 65, sleeping: false, spk: true },
-  kitchen:    { label: 'Commercial kitchen',          hazard: 'OH1', detector: 'heat',  ambient: 70, sleeping: false, spk: true },
-  kitchenette:{ label: 'Residential kitchen / kitchenette', hazard: 'LH', detector: 'heat', ambient: 50, sleeping: false, spk: false },
-  laundry:    { label: 'Laundry',                     hazard: 'OH1', detector: 'heat',  ambient: 60, sleeping: false, spk: true },
-  comms:      { label: 'Comms / electrical room',     hazard: 'OH1', detector: 'smoke', ambient: 60, sleeping: false, spk: true },
-  plant:      { label: 'Plant room',                  hazard: 'OH1', detector: 'heat',  ambient: 80, sleeping: false, spk: true },
-  retail:     { label: 'Retail shop',                 hazard: 'OH2', detector: 'smoke', ambient: 60, sleeping: false, spk: true },
-  carpark:    { label: 'Car park',                    hazard: 'OH2', detector: 'heat',  ambient: 70, sleeping: false, spk: true },
-  store:      { label: 'Storage room (general)',      hazard: 'OH2', detector: 'smoke', ambient: 50, sleeping: false, spk: true },
-  dept:       { label: 'Department store',            hazard: 'OH3', detector: 'smoke', ambient: 65, sleeping: false, spk: true },
-  workshop:   { label: 'Workshop / light manufacturing', hazard: 'OH3', detector: 'heat', ambient: 75, sleeping: false, spk: true },
-  warehouse:  { label: 'Warehouse (high-piled storage)', hazard: 'HHS', detector: 'smoke', ambient: 65, sleeping: false, spk: true },
-  process:    { label: 'Industrial process area',     hazard: 'HHP', detector: 'heat',  ambient: 85, sleeping: false, spk: true },
+  office:      { label: 'Office / open plan',                     hazard: 'LH',  detector: 'smoke', ambient: 50, sleeping: false, spk: true,  ref: 'AS 2118.1 A2(k)' },
+  meeting:     { label: 'Meeting / boardroom',                    hazard: 'LH',  detector: 'smoke', ambient: 45, sleeping: false, spk: true,  ref: 'AS 2118.1 A2(k)' },
+  corridor:    { label: 'Corridor / passage',                     hazard: 'LH',  detector: 'smoke', ambient: 50, sleeping: false, spk: true,  ref: 'Same as the occupancy it serves' },
+  lobby:       { label: 'Lobby / foyer / reception',              hazard: 'LH',  detector: 'smoke', ambient: 55, sleeping: false, spk: true,  ref: 'Same as the occupancy it serves' },
+  living:      { label: 'Residential living / dining',            hazard: 'LH',  detector: 'smoke', ambient: 45, sleeping: false, spk: true,  ref: 'AS 2118.1 A2(m)' },
+  bedroom:     { label: 'Bedroom (sleeping area)',                hazard: 'LH',  detector: 'smoke', ambient: 35, sleeping: true,  spk: true,  ref: 'AS 2118.1 A2(m)' },
+  hotelroom:   { label: 'Hotel / motel / boarding room',          hazard: 'LH',  detector: 'smoke', ambient: 40, sleeping: true,  spk: true,  ref: 'AS 2118.1 A2(c),(m)' },
+  ward:        { label: 'Hospital / residential care',            hazard: 'LH',  detector: 'smoke', ambient: 45, sleeping: true,  spk: true,  ref: 'AS 2118.1 A2(g)' },
+  consulting:  { label: 'Medical / dental consulting room',       hazard: 'LH',  detector: 'smoke', ambient: 45, sleeping: false, spk: true,  ref: 'AS 2118.1 A2(i)' },
+  classroom:   { label: 'Classroom / lecture room',               hazard: 'LH',  detector: 'smoke', ambient: 55, sleeping: false, spk: true,  ref: 'AS 2118.1 A2(n)' },
+  gym:         { label: 'Gymnasium',                              hazard: 'LH',  detector: 'smoke', ambient: 65, sleeping: false, spk: true,  ref: 'AS 2118.1 A2(f)' },
+  bathroom:    { label: 'Bathroom / WC / shower / ensuite',       hazard: 'LH',  detector: 'heat',  ambient: 45, sleeping: false, spk: false, sanitary: true, ref: 'AS 1670.1 Cl 3.28(f), App. M (i)' },
+  stair:       { label: 'Enclosed stairway',                      hazard: 'LH',  detector: 'smoke', ambient: 45, sleeping: false, spk: true,  ref: 'AS 1670.1 Cl 3.27.9 (smoke at each level)' },
+  kitchenette: { label: 'Kitchen / kitchenette (in LH building)', hazard: 'LH',  reducedCoverage: true, detector: 'heat', ambient: 50, sleeping: false, spk: false, ref: 'AS 2118.1 Cl 9.4.3; AS 1670.1 App. M (ii)' },
+  laundry:     { label: 'Laundry (domestic-type equipment)',      hazard: 'LH',  reducedCoverage: true, detector: 'heat', ambient: 55, sleeping: false, spk: true, ref: 'AS 2118.1 Cl 9.4.3; AS 1670.1 App. M (i)' },
+  storeroom:   { label: 'Store room (in LH building)',            hazard: 'LH',  reducedCoverage: true, detector: 'smoke', ambient: 45, sleeping: false, spk: true, ref: 'AS 2118.1 Cl 9.4.3' },
+  comms:       { label: 'Comms / server room (< 126 m²)',         hazard: 'LH',  reducedCoverage: true, detector: 'smoke', ambient: 60, sleeping: false, spk: true, ref: 'AS 2118.1 A2(e), Cl 9.4.3' },
+  plant:       { label: 'Plant room (building services)',         hazard: 'OH1', detector: 'heat',  ambient: 80, sleeping: false, spk: true,  ref: 'AS 2118.1 A3.1(l)' },
+  restaurant:  { label: 'Restaurant / café',                      hazard: 'OH1', detector: 'smoke', ambient: 65, sleeping: false, spk: true,  ref: 'AS 2118.1 A3.1(o)' },
+  kitchen:     { label: 'Commercial kitchen (restaurant / café)', hazard: 'OH1', detector: 'heat',  ambient: 70, sleeping: false, spk: true,  ref: 'AS 2118.1 A3.1(o); AS 1670.1 App. M (ii)' },
+  clubhotel:   { label: 'Club / hotel public areas (not gaming / entertainment)', hazard: 'OH1', detector: 'smoke', ambient: 65, sleeping: false, spk: true, ref: 'AS 2118.1 A3.1(d)' },
+  carpark:     { label: 'Car park',                               hazard: 'OH2', detector: 'heat',  ambient: 70, sleeping: false, spk: true,  ref: 'AS 2118.1 A3.2(k); AS 1670.1 App. M (xi)' },
+  laundrycomm: { label: 'Commercial laundry / dry cleaner',       hazard: 'OH2', detector: 'heat',  ambient: 70, sleeping: false, spk: true,  ref: 'AS 2118.1 A3.2(j)' },
+  workshop:    { label: 'Engineering / metal workshop',           hazard: 'OH2', detector: 'heat',  ambient: 75, sleeping: false, spk: true,  ref: 'AS 2118.1 A3.2(h)' },
+  vehicleshop: { label: 'Vehicle workshop',                       hazard: 'OH2', detector: 'heat',  ambient: 75, sleeping: false, spk: true,  ref: 'AS 2118.1 A3.2(r)' },
+  retail:      { label: 'Retail shop / showroom',                 hazard: 'OH3', detector: 'smoke', ambient: 60, sleeping: false, spk: true,  ref: 'AS 2118.1 A3.3(q),(pp)' },
+  dept:        { label: 'Department store / shopping mall',       hazard: 'OH3', detector: 'smoke', ambient: 65, sleeping: false, spk: true,  ref: 'AS 2118.1 A3.3(q)' },
+  theatre:     { label: 'Theatre / cinema / indoor sports hall',  hazard: 'OH3', detector: 'smoke', ambient: 60, sleeping: false, spk: true,  ref: 'AS 2118.1 A3.3(vv)' },
+  datacentre:  { label: 'IT data centre',                         hazard: 'OH3', detector: 'smoke', ambient: 70, sleeping: false, spk: true,  ref: 'AS 2118.1 A3.3(aa)' },
+  woodwork:    { label: 'Woodworking shop',                       hazard: 'OH3', detector: 'heat',  ambient: 80, sleeping: false, spk: true,  ref: 'AS 2118.1 A3.3(ccc)' },
+  warehouse:   { label: 'Warehouse / storage building',           hazard: 'OH3', detector: 'smoke', ambient: 65, sleeping: false, spk: true,  ref: 'AS 2118.1 A3.3(aaa) – check storage height against App. A4.2' },
+  studio:      { label: 'Film / TV studio',                       hazard: 'OHS', detector: 'smoke', ambient: 50, sleeping: false, spk: true,  ref: 'AS 2118.1 A3.4(e)' },
+  process:     { label: 'High hazard process area',               hazard: 'HHP', process: 'plastics', detector: 'heat', ambient: 85, sleeping: false, spk: true, ref: 'AS 2118.1 A4.1, Table 11.3.4.3' },
+  hhstorage:   { label: 'High hazard storage (racked / high-piled)', hazard: 'HHS', detector: 'smoke', ambient: 65, sleeping: false, spk: true, ref: 'AS 2118.1 A4.2, Cl 11.5–11.6' },
 };
 
 export const DEFAULT_ROOM_TYPE = 'office';
+
+/** Room fields that a room type sets. */
+export function typeDefaults(type) {
+  const t = ROOM_TYPES[type];
+  if (!t) return {};
+  return {
+    type, hazard: t.hazard, detector: t.detector, ambient: t.ambient, sleeping: t.sleeping, ewis: t.spk,
+    reducedCoverage: !!t.reducedCoverage, sanitary: !!t.sanitary, process: t.process || null,
+  };
+}
+
+/** Old room-type keys from v0.1/v0.2 project files → current keys. */
+export const LEGACY_TYPES = { store: 'storeroom', process: 'process', warehouse: 'hhstorage' };
