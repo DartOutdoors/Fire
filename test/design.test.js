@@ -5,6 +5,7 @@ import { effectiveHazard, maxCoverageRadius } from '../src/standards/sprinklers.
 import { typeDefaults } from '../src/standards/roomTypes.js';
 import { voidSprinklerRequirement, voidDetectionRequirement } from '../src/standards/concealed.js';
 import { roofGeometry } from '../src/core/roof.js';
+import { coverageAreas, distToPolygonEdge, distToSegment } from '../src/core/geometry.js';
 import { splAt } from '../src/standards/ewis.js';
 
 const rules = defaultRules();
@@ -349,4 +350,44 @@ test('designing one system keeps the other system untouched', () => {
   const detOnly = designRoom(r, rules, ['detection'], sprinklers);
   assert.equal(detOnly.filter((d) => d.sys === 'sprinkler').length, 0);
   assert.ok(detOnly.some((d) => d.sys === 'detector') && detOnly.some((d) => d.sys === 'speaker'));
+});
+
+// ------------------------------------------------------------ sense check on irregular rooms
+// Room traced from a real fit-out plan (angled walls, 194.4 m²) – previously produced a sprinkler in a corner.
+const FITOUT = [[160,55],[865,55],[865,415],[588,415],[588,332],[480,330],[385,333],[385,420],[325,425],[360,575],[505,570],[505,755],[245,755],[245,412],[160,410]].map(([x, y]) => ({ x: x * 0.025517, y: y * 0.025517 }));
+
+test('irregular room: compliant, no sprinkler tucked into a corner, no redundant sprinklers', () => {
+  const r = room(FITOUT);
+  const spr = designRoom(r, rules).filter((d) => d.sys === 'sprinkler');
+  assert.deepEqual(errors(validateRoom(r, spr, rules)).filter((i) => i.sys === 'sprinkler'), []);
+  assert.ok(spr.length <= Math.ceil(194.4 / 21) + 2, `got ${spr.length}`);
+  // no sprinkler tucked into an inside corner of the room (within 1 m of a corner whose walls enclose it)
+  const n = FITOUT.length;
+  const signedArea = FITOUT.reduce((a, p, i) => a + p.x * FITOUT[(i + 1) % n].y - FITOUT[(i + 1) % n].x * p.y, 0);
+  const insideCorners = FITOUT.filter((b, i) => {
+    const a = FITOUT[(i + n - 1) % n], c = FITOUT[(i + 1) % n];
+    const cross = (b.x - a.x) * (c.y - b.y) - (b.y - a.y) * (c.x - b.x);
+    return cross * signedArea > 0; // turns the same way as the polygon → interior angle < 180°
+  });
+  const tucked = spr.filter((p) => insideCorners.some((c) => Math.hypot(p.x - c.x, p.y - c.y) < 1.0));
+  assert.equal(tucked.length, 0, JSON.stringify(tucked));
+  // every sprinkler is needed: removing any one breaks compliance
+  for (let i = 0; i < spr.length; i++) {
+    const less = spr.filter((_, j) => j !== i);
+    assert.ok(errors(validateRoom(r, less, rules)).some((x) => x.sys === 'sprinkler'), `sprinkler ${i} is redundant`);
+  }
+});
+
+test('AS 2118.1 wall distance is checked as ≤ 2.4 m (not the 3.2 m corner radius)', () => {
+  const r = room(rect(4.2, 9.6));
+  const ok2 = [{ x: 2.1, y: 2.4 }, { x: 2.1, y: 7.2 }].map((p, i) => ({ ...p, id: 's' + i, sys: 'sprinkler', roomId: 'r1' }));
+  assert.deepEqual(errors(validateRoom(r, ok2, rules)).filter((i) => i.sys === 'sprinkler'), []);
+  // move the lower sprinkler 0.2 m away from the bottom wall: wall now 2.6 m away – must fail
+  const bad = [ok2[0], { ...ok2[1], y: 7.0 }];
+  assert.ok(errors(validateRoom(r, bad, rules)).some((i) => /more than 2.4 m from a sprinkler/.test(i.msg)));
+});
+
+test('area per sprinkler uses lines midway between sprinklers (Figure 14.2)', () => {
+  const a = coverageAreas(rect(10, 8), [{ x: 2, y: 4 }, { x: 7, y: 4 }]);
+  assert.ok(Math.abs(a[0] - 36) < 1e-9 && Math.abs(a[1] - 44) < 1e-9);
 });

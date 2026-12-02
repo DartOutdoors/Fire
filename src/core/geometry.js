@@ -75,3 +75,36 @@ export function polygonPerimeter(pts) {
   for (let i = 0, j = pts.length - 1; i < pts.length; j = i++) l += Math.hypot(pts[i].x - pts[j].x, pts[i].y - pts[j].y);
   return l;
 }
+
+/** Clip a polygon to the half-plane of points at least as close to `a` as to `b` (Sutherland–Hodgman). */
+function clipCloser(poly, a, b) {
+  const mx = (a.x + b.x) / 2, my = (a.y + b.y) / 2, nx = b.x - a.x, ny = b.y - a.y;
+  const side = (p) => (p.x - mx) * nx + (p.y - my) * ny; // ≤ 0 → closer to a
+  const out = [];
+  for (let i = 0; i < poly.length; i++) {
+    const p = poly[i], q = poly[(i + 1) % poly.length];
+    const sp = side(p), sq = side(q);
+    if (sp <= 0) out.push(p);
+    if ((sp < 0 && sq > 0) || (sp > 0 && sq < 0)) {
+      const t = sp / (sp - sq);
+      out.push({ x: p.x + t * (q.x - p.x), y: p.y + t * (q.y - p.y) });
+    }
+  }
+  return out;
+}
+
+/**
+ * Area covered by each point of a set inside a room: the room clipped by the lines midway between
+ * the point and every other point (AS 2118.1 Figure 14.2 – "lines drawn midway between adjacent sprinklers").
+ */
+export function coverageAreas(poly, pts) {
+  return pts.map((a, i) => {
+    let cell = poly;
+    for (let j = 0; j < pts.length && cell.length >= 3; j++) {
+      if (j === i) continue;
+      if (Math.hypot(pts[j].x - a.x, pts[j].y - a.y) < 1e-9) continue;
+      cell = clipCloser(cell, a, pts[j]);
+    }
+    return cell.length >= 3 ? polygonArea(cell) : 0;
+  });
+}

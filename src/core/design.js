@@ -1,7 +1,7 @@
 // Automatic layout + compliance checking for sprinklers, detectors and EWIS speakers.
 // Works on rooms drawn as polygons in metres. Pure functions – no DOM – so it can be tested in Node.
 
-import { bbox, polygonArea, polygonPerimeter, pointInPolygon, samplePolygon, isRectangle, dist, distToPolygonEdge } from './geometry.js';
+import { bbox, polygonArea, polygonPerimeter, coverageAreas, pointInPolygon, samplePolygon, isRectangle, dist, distToPolygonEdge } from './geometry.js';
 import { HAZARDS, OH_SLOPE_ARRAYS_ABOVE, maxCoverageRadius, effectiveHazard, LH_REDUCED_COVERAGE, PROCESS_OCCUPANCIES, hhDuration, flowAtKpa, kpaForFlow } from '../standards/sprinklers.js';
 import { DETECTORS, SANITARY_EXEMPT_AREA } from '../standards/detection.js';
 import { ROOM_TYPES } from '../standards/roomTypes.js';
@@ -233,6 +233,105 @@ export function insetFromWalls(points, poly, min) {
   });
 }
 
+/**
+ * AS 2118.1 coverage: a point is served by a sprinkler when it lies within half the maximum spacing of it
+ * in each direction (≤ the max distance to walls – e.g. LH 2.4 m, OH 2.1 m); for skeleton spacing
+ * (6.0 m × 7.0 m) within half the long spacing one way and half the short spacing the other.
+ */
+export function sprinklerCovers(hz) {
+  const hl = Math.min(hz.maxWall ?? Infinity, hz.maxSpacing / 2);
+  const hs = hz.maxMinor ? Math.min(hl, hz.maxMinor / 2) : hl;
+  const fn = (h, p) => {
+    const dx = Math.abs(h.x - p.x), dy = Math.abs(h.y - p.y);
+    return Math.max(dx, dy) <= hl + 1e-6 && Math.min(dx, dy) <= hs + 1e-6;
+  };
+  fn.reach = Math.hypot(hl, hs);
+  return fn;
+}
+
+/** Detector coverage: every point within the maximum radius (AS 1670.1 Cl 4.1.2 / 5.1.2). */
+export function radiusCovers(R) {
+  const fn = (h, p) => Math.hypot(h.x - p.x, h.y - p.y) <= R + 1e-6;
+  fn.reach = R;
+  return fn;
+}
+
+/**
+ * Sense check for irregular rooms: fill any gap in coverage (first by shifting a nearby device, then by
+ * adding one placed as far from the walls as the rules allow – never tucked into a corner), then remove
+ * any device that is not needed. opts: { covers, maxArea, minSpacing, minWall }.
+ */
+export function refineLayout(poly, pts, { covers, maxArea = null, minSpacing = 0, minWall = 0.3 }) {
+  const samples = [...polygonSamples(poly), ...samplePolygon(poly, 3000).samples];
+  const heads = pts.map((p) => ({ x: p.x, y: p.y }));
+  const reach = covers.reach;
+  const coverList = (h) => { const l = []; for (let i = 0; i < samples.length; i++) if (covers(h, samples[i])) l.push(i); return l; };
+  let lists = heads.map(coverList);
+  const count = new Int32Array(samples.length);
+  for (const l of lists) for (const i of l) count[i]++;
+  const clear = (p) => (pointInPolygon(p, poly) ? distToPolygonEdge(p, poly) : -1);
+  const tooClose = (p, skip = -1) => heads.some((h, j) => j !== skip && Math.hypot(h.x - p.x, h.y - p.y) < minSpacing - 1e-6);
+  const areaOk = (hs) => !maxArea || Math.max(...coverageAreas(poly, hs)) <= maxArea + 1e-6;
+  const steps = [-1, -0.75, -0.5, -0.35, -0.25, -0.15, -0.1, -0.05, 0, 0.05, 0.1, 0.15, 0.25, 0.35, 0.5, 0.75, 1];
+  const offsets = [];
+  for (const dx of steps) for (const dy of steps) if (dx || dy) offsets.push([dx, dy]);
+
+  for (let guard = 0; guard < 120; guard++) {
+    const u = []; for (let i = 0; i < samples.length; i++) if (!count[i]) u.push(i);
+    if (!u.length) break;
+    const seed = samples[u[0]];
+    // a) shift a nearby device so it also covers the gap, without opening a new one
+    let best = null;
+    heads.forEach((h, j) => {
+      if (Math.hypot(h.x - seed.x, h.y - seed.y) > reach + 1.5) return;
+      const own = lists[j];
+      for (const [dx, dy] of offsets) {
+        const c = { x: h.x + dx, y: h.y + dy };
+        if (!covers(c, seed) || clear(c) < minWall || tooClose(c, j)) continue;
+        const nl = coverList(c);
+        const inNew = new Set(nl);
+        if (own.some((i) => count[i] === 1 && !inNew.has(i))) continue; // would open a gap elsewhere
+        const gain = nl.filter((i) => !count[i]).length;
+        const score = gain * 1000 + Math.min(clear(c), 3) - Math.hypot(dx, dy);
+        if (!best || score > best.score) best = { score, j, c, nl };
+      }
+    });
+    if (best) {
+      for (const i of lists[best.j]) count[i]--;
+      heads[best.j] = best.c; lists[best.j] = best.nl;
+      for (const i of best.nl) count[i]++;
+      continue;
+    }
+    // b) add a device that covers the gap from as far out of the corner as allowed
+    let add = null;
+    for (let dx = -reach; dx <= reach + 1e-9; dx += 0.25) for (let dy = -reach; dy <= reach + 1e-9; dy += 0.25) {
+      const c = { x: seed.x + dx, y: seed.y + dy };
+      if (!covers(c, seed)) continue;
+      const cl = clear(c);
+      if (cl < minWall) continue;
+      const nl = coverList(c);
+      const gain = nl.filter((i) => !count[i]).length;
+      const score = gain * 1000 + Math.min(cl, 3) * 10 - (tooClose(c) ? 5000 : 0);
+      if (!add || score > add.score) add = { score, c, nl };
+    }
+    if (!add) { const c = nearest(seed, samples); add = { c, nl: coverList(c) }; }
+    heads.push(add.c); lists.push(add.nl);
+    for (const i of add.nl) count[i]++;
+  }
+
+  // c) remove devices that are not needed – those nearest the walls first
+  const order = heads.map((h, j) => ({ j, c: clear(h) })).sort((a, b) => a.c - b.c).map((o) => o.j);
+  const removed = new Set();
+  for (const j of order) {
+    if (lists[j].some((i) => count[i] <= 1)) continue;
+    const rest = heads.filter((_, k) => k !== j && !removed.has(k));
+    if (!areaOk(rest)) continue;
+    removed.add(j);
+    for (const i of lists[j]) count[i]--;
+  }
+  return heads.filter((_, j) => !removed.has(j));
+}
+
 /** Add points until every sample is within `radius` of a point (greedy set cover). */
 export function fillCoverage(poly, points, radius, samples) {
   const out = points.slice();
@@ -291,11 +390,10 @@ export function designSprinklers(room, rules, level = 'room') {
     const vs = evenRows(g.v0, g.v1, maxV, Math.min(hz.maxWall, maxV));
     pts = gridFromCentres(room.points, us, vs, g.dir, 0.12);
   } else {
-    pts = roomLayout(room.points, rule, maxCoverageRadius(hz));
+    pts = roomLayout(room.points, rule, null);
   }
-  if (!isRectangle(room.points) && !isRectilinear(room.points)) {
-    const { samples } = samplePolygon(room.points, 2500);
-    pts = fillCoverage(room.points, pts, maxCoverageRadius(hz), samples);
+  if (!isRectangle(room.points)) {
+    pts = refineLayout(room.points, pts, { covers: sprinklerCovers(hz), maxArea: hz.maxArea, minSpacing: hz.minSpacing, minWall: 0.5 });
   }
   pts = insetFromWalls(pts, room.points, (hz.minWall ?? 0.1) + 0.05);
   return pts.map((p) => ({
@@ -353,7 +451,12 @@ export function designDetectors(room, rules, level = 'room') {
     pts = gridFromCentres(room.points, us, vs, g.dir, 0.12);
   } else {
     const grid = { maxSpacing: rule.maxSpacing, maxWall: rule.maxWall, maxRadius: rule.maxRadius || undefined };
-    pts = roomLayout(room.points, grid, rule.maxRadius || null);
+    pts = roomLayout(room.points, grid, null);
+    if (!isRectangle(room.points)) {
+      const covers = rule.maxRadius ? radiusCovers(rule.maxRadius)
+        : Object.assign((h, p) => Math.abs(h.x - p.x) <= rule.maxSpacing / 2 + 1e-6 && Math.abs(h.y - p.y) <= rule.maxSpacing / 2 + 1e-6, { reach: rule.maxSpacing / Math.SQRT2 });
+      pts = refineLayout(room.points, pts, { covers, minWall: (rule.minWall ?? 0.3) + 0.2 });
+    }
   }
   pts = insetFromWalls(pts, room.points, minWall + 0.05);
   return pts.map((p) => ({ id: uid('d'), sys: 'detector', kind, x: p.x, y: p.y, roomId: room.id, ...(level === 'void' ? { level: 'void' } : {}) }));
@@ -383,8 +486,33 @@ export function splLevels(samples, spk, room, rules) {
   return samples.map((smp) => splAt(smp, s2, h, ear, rev));
 }
 
-/** The sample points used for coverage checks – shared by design and validation so they agree. */
-export const roomSamples = (room) => samplePolygon(room.points, 1500).samples;
+/**
+ * Sample points for coverage checks – an interior grid plus points along every wall (just inside it),
+ * where distance-to-wall limits bite. Shared by design and validation so they agree.
+ */
+export function polygonSamples(poly, n = 1500) {
+  const pts = samplePolygon(poly, n).samples;
+  const inset = 0.03;
+  for (let i = 0, j = poly.length - 1; i < poly.length; j = i++) {
+    const a = poly[j], b = poly[i];
+    const len = Math.hypot(b.x - a.x, b.y - a.y);
+    if (len < 1e-6) continue;
+    const ex = (b.x - a.x) / len, ey = (b.y - a.y) / len;
+    for (let t = inset; t <= len - inset + 1e-9; t += Math.max(0.25, len / 200)) {
+      for (const sgn of [1, -1]) {
+        const p = { x: a.x + ex * t - sgn * ey * inset, y: a.y + ey * t + sgn * ex * inset };
+        if (pointInPolygon(p, poly)) { pts.push(p); break; }
+      }
+    }
+  }
+  return pts;
+}
+const sampleCache = new WeakMap();
+export const roomSamples = (room) => {
+  const key = room.points;
+  if (!sampleCache.has(key)) sampleCache.set(key, polygonSamples(room.points));
+  return sampleCache.get(key);
+};
 
 /**
  * True if every sample meets `target`, none exceeds `max`, and the difference between the loudest and
@@ -603,13 +731,16 @@ export function validateRoom(room, devices, rules) {
       if (spr.length && level === 'room') add('sprinkler', 'info', 'Room is marked as not sprinkler-protected but contains sprinklers.');
       continue;
     }
-    const R = maxCoverageRadius(hz);
+    const covers = sprinklerCovers(hz);
     const tag = level === 'void' ? hz.label : `${room.hazard}${hz.reduced ? ' reduced coverage' : ''}`;
     const aph = spr.length ? area / spr.length : null;
-    if (level === 'room') stats.areaPerHead = aph; else stats.voidAreaPerHead = aph;
+    const cellAreas = spr.length ? coverageAreas(room.points, spr) : [];
+    const maxCell = cellAreas.length ? Math.max(...cellAreas) : null;
+    if (level === 'room') { stats.areaPerHead = aph; stats.maxAreaPerHead = maxCell; } else { stats.voidAreaPerHead = aph; stats.voidMaxAreaPerHead = maxCell; }
     if (hz.method === 'storage') add('sprinkler', 'warn', `${where}High Hazard storage: sprinklers must be designed to AS 2118.1 Cl 11.5–11.6 (Km16.0+ storage sprinklers). The layout shown is a placeholder.`, level);
     if (!spr.length) { add('sprinkler', 'error', level === 'void' ? 'No sprinklers in the ceiling void.' : 'No sprinklers in a sprinkler-protected room.', level); continue; }
-    if (aph > hz.maxArea + 1e-6) add('sprinkler', 'error', `${where}average area per sprinkler ${aph.toFixed(1)} m² exceeds ${hz.maxArea} m² (${tag}).`, level);
+    const over = cellAreas.filter((a) => a > hz.maxArea + 0.05).length;
+    if (over) add('sprinkler', 'error', `${where}${over} sprinkler(s) cover more than ${hz.maxArea} m² (largest ${maxCell.toFixed(1)} m², area bounded by lines midway between sprinklers – AS 2118.1 Figure 14.2, ${tag}).`, level);
     const wallTight = spr.filter((d) => distToPolygonEdge(d, room.points) < (hz.minWall ?? 0.1) - 1e-6).length;
     if (wallTight) add('sprinkler', 'error', `${where}${wallTight} sprinkler(s) closer than ${(hz.minWall ?? 0.1) * 1000} mm to a wall (AS 2118.1 Cl 5.4).`, level);
     const nn = nearestNeighbour(spr);
@@ -617,9 +748,9 @@ export function validateRoom(room, devices, rules) {
     const tooFar = spr.length > 1 ? nn.filter((d) => d > hz.maxSpacing + 1e-6).length : 0;
     if (tooClose) add('sprinkler', 'warn', `${where}${tooClose} sprinkler(s) closer than ${hz.minSpacing} m to another – baffles required (AS 2118.1 Cl 5.3).`, level);
     if (tooFar) add('sprinkler', 'error', `${where}${tooFar} sprinkler(s) more than ${hz.maxSpacing} m from the nearest sprinkler (${tag}).`, level);
-    const un = samples.filter((smp) => !spr.some((p) => dist(p, smp) <= R + 1e-6));
+    const un = samples.filter((smp) => !spr.some((p) => covers(p, smp)));
     uncovered[level === 'void' ? 'voidSprinkler' : 'sprinkler'] = un;
-    if (un.length) add('sprinkler', 'error', `${where}part of the area is beyond the allowable sprinkler spacing / wall distance (${hz.maxSpacing} m / ${hz.maxWall} m, ${tag}).`, level);
+    if (un.length) add('sprinkler', 'error', `${where}part of the area is more than ${Math.min(hz.maxWall, hz.maxSpacing / 2)} m from a sprinkler (max ${hz.maxSpacing} m spacing / ${hz.maxWall} m to walls, ${tag}).`, level);
     if (sloped === level) {
       add('sprinkler', 'info', `${where}roof slope ${room.roofSlope}° – sprinkler deflectors parallel to the slope; spacing measured horizontally (AS 2118.1 Cl 5.5.3(a),(b)).`, level);
       if (room.roofSlope > ONE_IN_THREE) {

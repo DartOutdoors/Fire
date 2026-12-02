@@ -65,7 +65,7 @@ show(start);
 
 // ------------------------------------------------------------------ web app: version, install, updates
 const BUILD = '__BUILD__'; // replaced by scripts/build-web.mjs when deployed
-const VERSION = '0.4.1';
+const VERSION = '0.4.2';
 const deployed = !BUILD.startsWith('__');
 document.getElementById('version').textContent = `v${VERSION}${deployed ? ` · ${BUILD}` : isDesktop ? ' · desktop' : ' · dev'}`;
 
