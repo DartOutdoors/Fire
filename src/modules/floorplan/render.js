@@ -3,6 +3,8 @@
 
 import { polygonArea, polygonCentroid } from '../../core/geometry.js';
 import { maxCoverageRadius } from '../../standards/sprinklers.js';
+import { sprinklerRuleFor, detectorRuleFor, systemOf, levelOf } from '../../core/design.js';
+import { isSloped, roofGeometry, fromUV, slopedLevel, ONE_IN_THREE } from '../../core/roof.js';
 import { esc } from '../../core/ui.js';
 
 export const HAZARD_COLORS = {
@@ -17,6 +19,7 @@ export function makeView(zoom, panX, panY) {
 export function symbol(d, x, y, s = 1, selected = false, problem = false) {
   const f = (n) => (n * s).toFixed(2);
   let g = '';
+  if (d.level === 'void') g += `<rect x="${x - 11 * s}" y="${y - 11 * s}" width="${f(22)}" height="${f(22)}" rx="${f(3)}" fill="#f3f4f6" stroke="#6b7280" stroke-width="${f(1.1)}" stroke-dasharray="${f(3)} ${f(2)}"/>`;
   if (selected) g += `<circle cx="${x}" cy="${y}" r="${f(13)}" fill="rgba(14,165,233,.18)" stroke="#0ea5e9" stroke-width="${f(1.6)}"/>`;
   if (problem) g += `<circle cx="${x}" cy="${y}" r="${f(11)}" fill="none" stroke="#dc2626" stroke-width="${f(1.4)}" stroke-dasharray="${f(3)} ${f(2)}"/>`;
   if (d.sys === 'sprinkler') {
@@ -70,11 +73,12 @@ export function renderLayers(project, view, opts = {}) {
   // Coverage rings (detectors: max radius; sprinklers: max coverage radius)
   if (L.coverage && opts.rules) {
     for (const d of project.devices) {
-      if (!L[d.sys]) continue;
+      if (!L[d.sys] || (levelOf(d) === 'void' && L.void === false)) continue;
       const room = project.rooms.find((r) => r.id === d.roomId);
+      if (!room) continue;
       let R = null, col = SYS_COLORS[d.sys];
-      if (d.sys === 'detector') R = opts.rules.detectors[d.kind]?.maxRadius;
-      else if (d.sys === 'sprinkler' && room) R = maxCoverageRadius(opts.rules.hazards[room.hazard] || opts.rules.hazards.LH);
+      if (d.sys === 'detector') R = detectorRuleFor(room, opts.rules, levelOf(d))?.rule?.maxRadius;
+      else if (d.sys === 'sprinkler') { const { hz } = sprinklerRuleFor(room, opts.rules, levelOf(d)); if (hz) R = maxCoverageRadius(hz); }
       if (R) out.push(`<circle cx="${view.sx(d.x)}" cy="${view.sy(d.y)}" r="${R * view.zoom}" fill="${col}" fill-opacity=".05" stroke="${col}" stroke-opacity=".45" stroke-width="${s}" stroke-dasharray="${4 * s} ${3 * s}"/>`);
     }
   }
@@ -83,9 +87,9 @@ export function renderLayers(project, view, opts = {}) {
   if (L.problems && val) {
     const sz = Math.max(2, 2.4 * s);
     for (const [rid, v] of Object.entries(val.byRoom || {})) {
-      for (const sys of ['sprinkler', 'detector', 'speaker']) {
-        if (!L[sys]) continue;
-        for (const p of v.uncovered[sys] || []) {
+      for (const [key, sys] of [['sprinkler', 'sprinkler'], ['detector', 'detector'], ['speaker', 'speaker'], ['voidSprinkler', 'sprinkler'], ['voidDetector', 'detector']]) {
+        if (!L[sys] || (key.startsWith('void') && L.void === false)) continue;
+        for (const p of v.uncovered[key] || []) {
           out.push(`<rect x="${view.sx(p.x) - sz / 2}" y="${view.sy(p.y) - sz / 2}" width="${sz}" height="${sz}" fill="#dc2626" opacity=".55"/>`);
         }
       }
@@ -108,10 +112,31 @@ export function renderLayers(project, view, opts = {}) {
     }
   }
 
-  // Devices
+  // Roof slope: ridge (gable) or high side (single pitch)
+  if (L.rooms) {
+    for (const r of project.rooms) {
+      if (!isSloped(r)) continue;
+      const g = roofGeometry(r);
+      const u = g.gable ? g.apexU : g.apexU === g.u0 ? g.u0 + 0.15 : g.u1 - 0.15;
+      const a = fromUV(u, g.v0, g.dir), b = fromUV(u, g.v1, g.dir);
+      const steep = r.roofSlope > ONE_IN_THREE;
+      out.push(`<line x1="${view.sx(a.x)}" y1="${view.sy(a.y)}" x2="${view.sx(b.x)}" y2="${view.sy(b.y)}" stroke="#92400e" stroke-width="${1.6 * s}" stroke-dasharray="${9 * s} ${4 * s} ${2 * s} ${4 * s}"/>`);
+      const lx = view.sx(a.x) + (g.dir === 'x' ? 6 * s : 4 * s), ly = view.sy(a.y) + (g.dir === 'x' ? -5 * s : 14 * s);
+      const where = slopedLevel(r) === 'void' ? ' (roof over void)' : '';
+      out.push(`<text x="${lx}" y="${ly}" font-size="${10.5 * s}" font-family="Segoe UI, Arial, sans-serif" fill="#92400e" stroke="#fff" stroke-width="${3 * s}" paint-order="stroke">${g.gable ? 'Ridge' : 'High side'} ${r.roofSlope}°${steep ? ' > 1:3' : ''}${where}</text>`);
+    }
+  }
+
+  // Devices – the active system's devices; other systems optionally faded for coordination
   const problemDevices = new Set(opts.problemDevices || []);
+  const faded = opts.faded;
+  if (faded) {
+    out.push('<g opacity=".22">');
+    for (const d of project.devices) if (faded.has(systemOf(d)) && !(levelOf(d) === 'void' && L.void === false)) out.push(symbol(d, view.sx(d.x), view.sy(d.y), s));
+    out.push('</g>');
+  }
   for (const d of project.devices) {
-    if (!L[d.sys]) continue;
+    if (!L[d.sys] || (levelOf(d) === 'void' && L.void === false)) continue;
     out.push(symbol(d, view.sx(d.x), view.sy(d.y), s, selDevices.has(d.id), problemDevices.has(d.id)));
   }
 
@@ -139,12 +164,15 @@ export function scaleBar(view, x, y, s = 1) {
     + `<text x="${x}" y="${y - 4 * s}">0</text><text x="${x + w}" y="${y - 4 * s}" text-anchor="end">${nice} m</text></g>`;
 }
 
-export function legendItems() {
-  return [
-    { d: { sys: 'sprinkler' }, label: 'Sprinkler (pendent)' },
-    { d: { sys: 'detector', kind: 'smoke' }, label: 'Smoke detector' },
-    { d: { sys: 'detector', kind: 'heat' }, label: 'Heat detector' },
-    { d: { sys: 'speaker', model: 'ceiling' }, label: 'EWIS ceiling speaker' },
-    { d: { sys: 'speaker', model: 'horn' }, label: 'EWIS horn (wall, aimed)' },
+export function legendItems(system = null) {
+  const all = [
+    { sys: 'sprinkler', d: { sys: 'sprinkler' }, label: 'Sprinkler (pendent)' },
+    { sys: 'sprinkler', d: { sys: 'sprinkler', level: 'void' }, label: 'Ceiling-void sprinkler (QR)' },
+    { sys: 'detection', d: { sys: 'detector', kind: 'smoke' }, label: 'Smoke detector' },
+    { sys: 'detection', d: { sys: 'detector', kind: 'heat' }, label: 'Heat detector' },
+    { sys: 'detection', d: { sys: 'detector', kind: 'smoke', level: 'void' }, label: 'Ceiling-void detector' },
+    { sys: 'detection', d: { sys: 'speaker', model: 'ceiling' }, label: 'Ceiling speaker' },
+    { sys: 'detection', d: { sys: 'speaker', model: 'horn' }, label: 'Horn (wall, aimed)' },
   ];
+  return system ? all.filter((i) => i.sys === system) : all;
 }

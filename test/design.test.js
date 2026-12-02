@@ -3,6 +3,8 @@ import assert from 'node:assert/strict';
 import { chooseGrid, designRoom, validateRoom, defaultRules, hydraulicSummary, ewisSummary, deviceSchedule } from '../src/core/design.js';
 import { effectiveHazard, maxCoverageRadius } from '../src/standards/sprinklers.js';
 import { typeDefaults } from '../src/standards/roomTypes.js';
+import { voidSprinklerRequirement, voidDetectionRequirement } from '../src/standards/concealed.js';
+import { roofGeometry } from '../src/core/roof.js';
 import { splAt } from '../src/standards/ewis.js';
 
 const rules = defaultRules();
@@ -97,10 +99,15 @@ test('AS 1670.1 Cl 3.28(f): no detector in a WC under 3.5 m², heat detector in 
   const wc = room(rect(1.5, 2), typeDefaults('bathroom'));
   assert.equal(designRoom(wc, rules).filter((d) => d.sys === 'detector').length, 0);
   assert.deepEqual(errors(validateRoom(wc, [], rules)).filter((i) => i.sys === 'detector'), []);
-  const bath = room(rect(3, 2.5), typeDefaults('bathroom'));
+  // unsprinklered bathroom ≥ 3.5 m² gets a heat detector (App. M)…
+  const bath = room(rect(3, 2.5), { ...typeDefaults('bathroom'), sprinklers: false });
   const det = designRoom(bath, rules).filter((d) => d.sys === 'detector');
   assert.equal(det.length, 1);
   assert.equal(det[0].kind, 'heat');
+  // …but not when sprinkler-protected (Cl 4.1.1)
+  const sprBath = room(rect(3, 2.5), typeDefaults('bathroom'));
+  assert.equal(designRoom(sprBath, rules).filter((d) => d.sys === 'detector').length, 0);
+  assert.ok(validateRoom(sprBath, [], rules).issues.some((i) => /Cl 4\.1\.1/.test(i.msg)));
 });
 
 test('AS 1670.1 Cl 5.1.1: point smoke detectors flagged above 12 m', () => {
@@ -190,4 +197,103 @@ test('HHP summary: density × design area, ≥ 50 kPa, Table 11.6.6 duration', (
   assert.ok(row.qHead >= 10 * row.areaPerHead - 1e-9 && row.pHead >= 50 - 1e-9);
   assert.equal(row.duration, 120); // ≥ 20 sprinklers
   assert.ok(maxCoverageRadius(effectiveHazard(rules, r)) > 0);
+});
+
+// ------------------------------------------------------------ concealed spaces
+const voidRoom = (depth, o = {}) => room(rect(20, 12), { voidDepth: depth, voidElectrical: true, ...o });
+const at = (devs, sys, level) => devs.filter((d) => d.sys === sys && (d.level === 'void' ? 'void' : 'room') === level);
+
+test('AS 2118.1 Cl 5.8.1: void sprinkler requirement by depth and construction', () => {
+  assert.equal(voidSprinklerRequirement(voidRoom(0.15)).mode, 'none');                              // < 200 mm
+  assert.equal(voidSprinklerRequirement(voidRoom(1.0, { voidNonCombustible: true })).mode, 'none'); // 5.8.1(b)
+  assert.equal(voidSprinklerRequirement(voidRoom(0.5)).mode, 'skeleton');                           // 200–800 mm
+  assert.equal(voidSprinklerRequirement(voidRoom(0.5, { voidSprinklerOption: 'firestops' })).mode, 'firestops');
+  assert.equal(voidSprinklerRequirement(voidRoom(1.2)).mode, 'lh');                                 // > 800 mm
+  assert.equal(voidSprinklerRequirement(voidRoom(0.15, { voidStorage: true })).mode, 'hazard');     // 5.8.3
+  assert.equal(voidSprinklerRequirement(voidRoom(0.5, { voidDeformable: true })).mode, 'hazard');   // 5.8.5
+});
+
+test('skeleton void sprinklers: ≤ 42 m², ≤ 6.0 × 7.0 m, quick response, compliant', () => {
+  const r = voidRoom(0.5);
+  const devs = designRoom(r, rules);
+  const v = at(devs, 'sprinkler', 'void');
+  assert.ok(v.length >= Math.ceil(240 / 42) && v.every((d) => d.qr));
+  assert.deepEqual(errors(validateRoom(r, devs, rules)), []);
+});
+
+test('void over 800 mm gets full LH spacing (≤ 21 m²)', () => {
+  const r = voidRoom(1.2);
+  const v = at(designRoom(r, rules), 'sprinkler', 'void');
+  assert.ok(v.length >= Math.ceil(240 / 21));
+});
+
+test('AS 1670.1 Cl 3.28(b): void detection exemptions', () => {
+  assert.equal(voidDetectionRequirement(voidRoom(0.6, { voidElectrical: false }), rules).required, false); // (i)
+  assert.equal(voidDetectionRequirement(voidRoom(0.6), rules).required, true);                             // electrical
+  assert.equal(voidDetectionRequirement(voidRoom(0.3, { voidNoAccess: true }), rules).required, false);    // (iii)
+  assert.equal(voidDetectionRequirement(voidRoom(1.5, { voidNoAccess: true, voidFireIsolated: true }), rules).required, false); // (ii)
+  assert.equal(voidDetectionRequirement({ ...voidRoom(0.9, { voidElectrical: false }), points: rect(1.5, 2) }, rules).required, false); // (iv) < 3 m³
+});
+
+test('AS 1670.1 Cl 5.1.7: void ≤ 2 m – smoke detectors up to 15 m apart; > 2 m normal spacing', () => {
+  const low = voidRoom(1.0);
+  const req = voidDetectionRequirement(low, rules);
+  assert.deepEqual([req.rule.maxSpacing, req.rule.maxWall], [15, 10]);
+  const devs = designRoom(low, rules);
+  assert.equal(at(devs, 'detector', 'void').length, 2); // 20 × 12 m at 15 m spacing
+  assert.deepEqual(errors(validateRoom(low, devs, rules)), []);
+  const high = voidRoom(2.5);
+  assert.equal(voidDetectionRequirement(high, rules).rule.maxRadius, 7);
+});
+
+// ------------------------------------------------------------ sloping roofs
+test('AS 2118.1 Cl 5.5.3(c): gable steeper than 1 in 3 puts a sprinkler row on the ridge', () => {
+  const r = room(rect(16, 12), { roofType: 'gable', roofSlope: 25, ridgeDir: 'x' }); // ridge along x at y = 6
+  const devs = designRoom(r, rules);
+  const spr = at(devs, 'sprinkler', 'room');
+  assert.ok(spr.filter((d) => Math.abs(d.y - 6) <= 0.75 * Math.cos((25 * Math.PI) / 180)).length >= Math.ceil(16 / 4.8));
+  assert.deepEqual(errors(validateRoom(r, devs, rules)), []);
+  // moving the ridge row away is flagged
+  const moved = devs.map((d) => (d.sys === 'sprinkler' && Math.abs(d.y - 6) < 0.5 ? { ...d, y: d.y + 1.2 } : d));
+  assert.ok(errors(validateRoom(r, moved, rules)).some((i) => /Cl 5\.5\.3\(c\)/.test(i.msg)));
+});
+
+test('AS 1670.1 Cl 5.1.3: sloping ceiling – detector row 0.5–1.5 m from apex, rows ≤ 10 m', () => {
+  const r = room(rect(30, 24), { roofType: 'mono', roofSlope: 10, ridgeDir: 'x', roofHigh: 'min' }); // high side at y = 0
+  const devs = designRoom(r, rules);
+  const det = at(devs, 'detector', 'room');
+  const apexRow = det.filter((d) => d.y >= 0.5 && d.y <= 1.5);
+  assert.ok(apexRow.length >= 3);
+  const rows = [...new Set(det.map((d) => d.y.toFixed(2)))].map(Number).sort((a, b) => a - b);
+  for (let i = 1; i < rows.length; i++) assert.ok(rows[i] - rows[i - 1] <= 10 + 1e-9);
+  assert.ok(24 - rows[rows.length - 1] <= 10 + 1e-9);
+  assert.deepEqual(errors(validateRoom(r, devs, rules)).filter((i) => i.sys === 'detector'), []);
+  assert.ok(Math.abs(roofGeometry(r).rise - 24 * Math.tan((10 * Math.PI) / 180)) < 1e-9);
+});
+
+test('AS 2118.1 Table 10.2.3: OH under a roof > 6° uses the larger sprinkler arrays', () => {
+  const flat = room(rect(20, 15), typeDefaults('carpark'));
+  const sloped = { ...flat, roofType: 'gable', roofSlope: 10, ridgeDir: 'x' };
+  const rows = (r) => hydraulicSummary({ rooms: [r], rules, devices: designRoom(r, rules) }).rows;
+  assert.equal(rows(flat)[0].designHeads, 12);
+  assert.equal(rows(sloped)[0].designHeads, 15);
+});
+
+test('void sprinklers are a separate hydraulic row (not added to the room below)', () => {
+  const r = voidRoom(1.2);
+  const h = hydraulicSummary({ rooms: [r], rules, devices: designRoom(r, rules) });
+  const voidRow = h.rows.find((x) => x.level === 'void');
+  const roomRow = h.rows.find((x) => x.level === 'room');
+  assert.ok(voidRow && roomRow);
+  assert.equal(voidRow.designHeads, 6);
+  assert.ok(h.governing.flowLmin === Math.max(voidRow.flowLmin, roomRow.flowLmin));
+});
+
+test('designing one system keeps the other system untouched', () => {
+  const r = room(rect(12, 10));
+  const all = designRoom(r, rules);
+  const sprinklers = all.filter((d) => d.sys === 'sprinkler');
+  const detOnly = designRoom(r, rules, ['detection'], sprinklers);
+  assert.equal(detOnly.filter((d) => d.sys === 'sprinkler').length, 0);
+  assert.ok(detOnly.some((d) => d.sys === 'detector') && detOnly.some((d) => d.sys === 'speaker'));
 });

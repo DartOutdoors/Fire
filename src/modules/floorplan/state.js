@@ -2,6 +2,7 @@
 
 import { defaultRules, RULES_BASIS } from '../../core/design.js';
 import { ROOM_TYPES, LEGACY_TYPES } from '../../standards/roomTypes.js';
+import { VOID_DEFAULTS } from '../../standards/concealed.js';
 
 export const FILE_VERSION = 1;
 
@@ -37,7 +38,9 @@ export function normaliseProject(p) {
   } : r;
   out.rulesUpgraded = !current && !!p.rules;
   out.rooms = (p.rooms || []).map((rm) => {
-    const room = { sprinklers: true, ewis: true, detector: 'smoke', ceilingHeight: 2.7, ambient: 50, sleeping: false, hazard: 'LH', ...rm };
+    const room = { sprinklers: true, ewis: true, detector: 'smoke', ceilingHeight: 2.7, ambient: 50, sleeping: false, hazard: 'LH', ...VOID_DEFAULTS, roofType: 'flat', roofSlope: 0, ridgeDir: 'x', roofHigh: 'min', slopeAt: 'ceiling', ...rm };
+    // v0.3 and earlier: one manual flag for the whole room → per-system flags
+    if (room.manual !== undefined) { if (room.manual) room.manualSys = { sprinkler: true, detection: true }; delete room.manual; }
     if (!current) {
       const type = ROOM_TYPES[room.type] && !LEGACY_TYPES[room.type] ? room.type : LEGACY_TYPES[room.type];
       const t = ROOM_TYPES[type];

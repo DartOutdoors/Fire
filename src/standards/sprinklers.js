@@ -9,6 +9,7 @@
 //
 // Fields
 //  heads        number of most-unfavourable sprinklers in the design (LH Cl 9.2(a), OH Table 10.2.2)
+//  slopedHeads  OH under roofs / ceilings sloping more than 6° (Table 10.2.3)
 //  flowPerHead  minimum flow from each sprinkler in the design, L/min (OH Cl 10.2.1)
 //  density      design density, mm/min (HHP Table 11.3.4.3)
 //  designArea   design area, m² (HHP Table 11.3.4.3)
@@ -30,10 +31,10 @@ export const HAZARDS = {
     basis: '6 most unfavourable sprinklers at ≥ 70 kPa (Cl 9.2(a))',
     note: 'Cl 9.4.4(b) gives 4.8 m maximum spacing; Figure 5.1 still shows 4.6 m. The clause has been used.',
   },
-  OH1: { label: 'Ordinary Hazard 1 (OH1)', method: 'heads', heads: 6, flowPerHead: 60, kFactor: 80, maxArea: 12, maxSpacing: 4.2, maxWall: 2.1, minSpacing: 2.0, minWall: 0.1, duration: 60, basis: '6 sprinklers at ≥ 60 L/min each (Cl 10.2.1, Table 10.2.2)' },
-  OH2: { label: 'Ordinary Hazard 2 (OH2)', method: 'heads', heads: 12, flowPerHead: 60, kFactor: 80, maxArea: 12, maxSpacing: 4.2, maxWall: 2.1, minSpacing: 2.0, minWall: 0.1, duration: 60, basis: '12 sprinklers at ≥ 60 L/min each (Cl 10.2.1, Table 10.2.2)' },
-  OH3: { label: 'Ordinary Hazard 3 (OH3)', method: 'heads', heads: 18, flowPerHead: 60, kFactor: 80, maxArea: 12, maxSpacing: 4.2, maxWall: 2.1, minSpacing: 2.0, minWall: 0.1, duration: 60, basis: '18 sprinklers at ≥ 60 L/min each (Cl 10.2.1, Table 10.2.2)' },
-  OHS: { label: 'Ordinary Hazard 3 Special (OH3 Special)', method: 'heads', heads: 30, flowPerHead: 60, kFactor: 80, maxArea: 12, maxSpacing: 4.2, maxWall: 2.1, minSpacing: 2.0, minWall: 0.1, duration: 60, basis: '30 sprinklers at ≥ 60 L/min each (Cl 10.2.1, Table 10.2.2)' },
+  OH1: { slopedHeads: 8, label: 'Ordinary Hazard 1 (OH1)', method: 'heads', heads: 6, flowPerHead: 60, kFactor: 80, maxArea: 12, maxSpacing: 4.2, maxWall: 2.1, minSpacing: 2.0, minWall: 0.1, duration: 60, basis: '6 sprinklers at ≥ 60 L/min each (Cl 10.2.1, Table 10.2.2)' },
+  OH2: { slopedHeads: 15, label: 'Ordinary Hazard 2 (OH2)', method: 'heads', heads: 12, flowPerHead: 60, kFactor: 80, maxArea: 12, maxSpacing: 4.2, maxWall: 2.1, minSpacing: 2.0, minWall: 0.1, duration: 60, basis: '12 sprinklers at ≥ 60 L/min each (Cl 10.2.1, Table 10.2.2)' },
+  OH3: { slopedHeads: 24, label: 'Ordinary Hazard 3 (OH3)', method: 'heads', heads: 18, flowPerHead: 60, kFactor: 80, maxArea: 12, maxSpacing: 4.2, maxWall: 2.1, minSpacing: 2.0, minWall: 0.1, duration: 60, basis: '18 sprinklers at ≥ 60 L/min each (Cl 10.2.1, Table 10.2.2)' },
+  OHS: { slopedHeads: 36, label: 'Ordinary Hazard 3 Special (OH3 Special)', method: 'heads', heads: 30, flowPerHead: 60, kFactor: 80, maxArea: 12, maxSpacing: 4.2, maxWall: 2.1, minSpacing: 2.0, minWall: 0.1, duration: 60, basis: '30 sprinklers at ≥ 60 L/min each (Cl 10.2.1, Table 10.2.2)' },
   HHP: {
     label: 'High Hazard – Process (HHP)', method: 'density', density: 12.0, designArea: 260, minPressure: 50, kFactor: 80,
     maxArea: 12, maxSpacing: 3.7, maxWall: 1.85, minSpacing: 2.0, minWall: 0.1, duration: null,
@@ -47,6 +48,9 @@ export const HAZARDS = {
     note: 'High Hazard storage needs Km16.0+ storage sprinklers (Cl 11.5.1.1) designed from the commodity / storage-height / ceiling-height tables of Cl 11.6. The layout shown is a placeholder at 3.7 m spacing and no demand is calculated.',
   },
 };
+
+/** AS 2118.1 Cl 10.2.3 – slope above which the sloping-roof arrays of Table 10.2.3 apply to OH. */
+export const OH_SLOPE_ARRAYS_ABOVE = 6;
 
 export const HAZARD_ORDER = ['LH', 'OH1', 'OH2', 'OH3', 'OHS', 'HHP', 'HHS'];
 

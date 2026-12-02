@@ -2,20 +2,25 @@
 // Works on rooms drawn as polygons in metres. Pure functions – no DOM – so it can be tested in Node.
 
 import { bbox, polygonArea, pointInPolygon, samplePolygon, isRectangle, dist, distToPolygonEdge } from './geometry.js';
-import { HAZARDS, maxCoverageRadius, effectiveHazard, LH_REDUCED_COVERAGE, PROCESS_OCCUPANCIES, hhDuration, flowAtKpa, kpaForFlow } from '../standards/sprinklers.js';
+import { HAZARDS, OH_SLOPE_ARRAYS_ABOVE, maxCoverageRadius, effectiveHazard, LH_REDUCED_COVERAGE, PROCESS_OCCUPANCIES, hhDuration, flowAtKpa, kpaForFlow } from '../standards/sprinklers.js';
 import { DETECTORS, SANITARY_EXEMPT_AREA } from '../standards/detection.js';
 import { ROOM_TYPES } from '../standards/roomTypes.js';
 import { EWIS_RULES, SPEAKERS, splAt } from '../standards/ewis.js';
+import { VOID_SPRINKLER, voidSprinklerRequirement, voidDetectionRequirement } from '../standards/concealed.js';
+import { isSloped, slopedLevel, roofGeometry, maxRise, toUV, fromUV, anchoredRows, evenRows, ONE_IN_THREE } from './roof.js';
 
 const EPS = 1e-9;
 
 /** Identifies the edition of the built-in rules; projects saved with older rules are upgraded on open. */
-export const RULES_BASIS = 'AS2118.1-2017+AS1670.1-2018';
+export const RULES_BASIS = 'AS2118.1-2017+AS1670.1-2018+AS1670.4-2018';
 
 export function defaultRules() {
   return JSON.parse(JSON.stringify({
     basis: RULES_BASIS, hazards: HAZARDS, lhReduced: LH_REDUCED_COVERAGE, processes: PROCESS_OCCUPANCIES,
     detectors: DETECTORS, speakers: SPEAKERS, ewis: EWIS_RULES,
+    // AS 1670.1 Cl 4.1.1: areas sprinkler-protected to AS 2118.1 do not require heat detectors
+    detection: { omitHeatWhenSprinklered: true },
+    voidSprinkler: VOID_SPRINKLER.skeleton,
   }));
 }
 
@@ -35,7 +40,8 @@ export function chooseGrid(w, h, rule) {
     const sx = w / nx, sy = h / ny;
     const areaOk = !rule.maxArea || sx * sy <= rule.maxArea + EPS;
     const radOk = !rule.maxRadius || Math.hypot(sx / 2, sy / 2) <= rule.maxRadius + EPS;
-    if (areaOk && radOk) break;
+    const minorOk = !rule.maxMinor || Math.min(sx, sy) <= rule.maxMinor + EPS; // e.g. skeleton 6.0 m × 7.0 m
+    if (areaOk && radOk && minorOk) break;
     if (sx >= sy) nx++; else ny++;
   }
   return { nx, ny, sx: w / nx, sy: h / ny };
@@ -75,6 +81,59 @@ export function cellLayout(poly, rule, minFrac = 0.1) {
   }
   if (!pts.length && samples.length) pts.push(nearest(centroidOf(samples), samples));
   return { points: pts, ...g };
+}
+
+/**
+ * Layout from explicit row (u) and column (v) centre lines – used where rows must sit on a roof apex.
+ * For a rectangle every intersection is used; for other shapes each cell (bounded by the midpoints
+ * between centre lines) that overlaps the room gets a point at the centroid of the overlap.
+ */
+export function gridFromCentres(poly, us, vs, dir, minFrac = 0.1) {
+  if (isRectangle(poly)) return us.flatMap((u) => vs.map((v) => fromUV(u, v, dir)));
+  const uv = poly.map((p) => toUV(p, dir));
+  const [uMin, uMax] = [Math.min(...uv.map((p) => p.u)), Math.max(...uv.map((p) => p.u))];
+  const [vMin, vMax] = [Math.min(...uv.map((p) => p.v)), Math.max(...uv.map((p) => p.v))];
+  const bounds = (c, lo, hi) => c.map((x, i) => [i ? (c[i - 1] + x) / 2 : lo, i < c.length - 1 ? (x + c[i + 1]) / 2 : hi]);
+  const ub = bounds(us, uMin, uMax), vb = bounds(vs, vMin, vMax);
+  const find = (b, x) => { const i = b.findIndex(([lo, hi]) => x >= lo && x < hi); return i < 0 ? b.length - 1 : i; };
+  const { samples, step } = samplePolygon(poly, 5000);
+  const cells = new Map();
+  for (const smp of samples) {
+    const { u, v } = toUV(smp, dir);
+    const k = `${find(ub, u)},${find(vb, v)}`;
+    if (!cells.has(k)) cells.set(k, []);
+    cells.get(k).push(smp);
+  }
+  const pts = [];
+  for (const [k, list] of cells) {
+    const [i, j] = k.split(',').map(Number);
+    const centre = fromUV(us[i], vs[j], dir);
+    if (pointInPolygon(centre, poly)) { pts.push(centre); continue; }
+    const cellArea = (ub[i][1] - ub[i][0]) * (vb[j][1] - vb[j][0]);
+    if (list.length * step * step < minFrac * cellArea) continue;
+    let c = centroidOf(list);
+    if (!pointInPolygon(c, poly)) c = nearest(c, list);
+    pts.push(c);
+  }
+  if (!pts.length && samples.length) pts.push(nearest(centroidOf(samples), samples));
+  return pts;
+}
+
+/** Which system a device belongs to: 'sprinkler' or 'detection' (detectors + speakers). */
+export const systemOf = (d) => (d.sys === 'sprinkler' ? 'sprinkler' : 'detection');
+/** Which level a device is on: 'room' (below the ceiling) or 'void' (in the ceiling void). */
+export const levelOf = (d) => (d.level === 'void' ? 'void' : 'room');
+
+/** Deepest point of the ceiling void (the roof above it may slope). */
+export function voidMaxDepth(room) {
+  return (room.voidDepth || 0) + (slopedLevel(room) === 'void' ? maxRise(room) : 0);
+}
+
+/** Height of the surface devices are fixed to at its highest point. */
+export function surfaceMaxHeight(room, level = 'room') {
+  const h = room.ceilingHeight || 2.7;
+  if (level === 'void') return h + voidMaxDepth(room);
+  return h + (slopedLevel(room) === 'room' ? maxRise(room) : 0);
 }
 
 function centroidOf(list) {
@@ -126,17 +185,56 @@ export function fillCoverage(poly, points, radius, samples) {
 
 // ---------------------------------------------------------------- per-system design
 
-export function designSprinklers(room, rules) {
-  const hz = effectiveHazard(rules, room);
-  const rule = { maxSpacing: hz.maxSpacing, maxWall: hz.maxWall, maxArea: hz.maxArea };
-  const lay = cellLayout(room.points, rule, 0.12);
-  let pts = lay.points;
+/**
+ * The sprinkler rules for a room at a level. Returns { hz, req } – hz is null where no sprinklers are
+ * needed (no void, exempt void, fire & draft stops, or the room is not sprinkler-protected).
+ */
+export function sprinklerRuleFor(room, rules, level = 'room') {
+  if (level === 'room') return { hz: room.sprinklers ? effectiveHazard(rules, room) : null, req: null };
+  const req = voidSprinklerRequirement(room, voidMaxDepth(room));
+  const lh = rules.hazards.LH;
+  if (req.mode === 'skeleton') {
+    const sk = rules.voidSprinkler || VOID_SPRINKLER.skeleton;
+    return { req, hz: { ...lh, ...sk, key: 'VOID-SK', method: 'heads', label: 'Ceiling void – skeleton QR Light Hazard', basis: `6 sprinklers at ≥ ${lh.minPressure} kPa, Section 9 (Cl 5.8.4)`, quickResponse: true } };
+  }
+  if (req.mode === 'lh') return { req, hz: { ...lh, key: 'VOID-LH', label: 'Ceiling void – QR Light Hazard', basis: `6 sprinklers at ≥ ${lh.minPressure} kPa, Section 9 (Cl 5.8.3, 5.8.4)`, quickResponse: true } };
+  if (req.mode === 'hazard') {
+    const hz = effectiveHazard(rules, room);
+    return { req, hz: { ...hz, key: `VOID-${hz.key}`, label: `Ceiling void – ${hz.label}` } };
+  }
+  return { req, hz: null };
+}
+
+export function designSprinklers(room, rules, level = 'room') {
+  const { hz } = sprinklerRuleFor(room, rules, level);
+  if (!hz) return [];
+  const rule = { maxSpacing: hz.maxSpacing, maxWall: hz.maxWall, maxArea: hz.maxArea, maxMinor: hz.maxMinor };
+  let pts;
+  if (slopedLevel(room) === level && room.roofSlope > ONE_IN_THREE) {
+    // AS 2118.1 Cl 5.5.3(c): slope > 1 in 3 – a row of sprinklers at the apex (or within 750 mm of it)
+    const g = roofGeometry(room);
+    const anchor = g.gable ? g.apexU : g.apexU === g.u0 ? g.u0 + 0.4 : g.u1 - 0.4;
+    const us = anchoredRows(g.u0, g.u1, anchor, hz.maxSpacing, hz.maxWall);
+    let cellU = 0;
+    us.forEach((u, i) => {
+      const lo = i ? (us[i - 1] + u) / 2 : g.u0, hi = i < us.length - 1 ? (u + us[i + 1]) / 2 : g.u1;
+      cellU = Math.max(cellU, hi - lo);
+    });
+    const maxV = Math.min(hz.maxSpacing, hz.maxArea / cellU, hz.maxMinor && cellU > hz.maxMinor ? hz.maxMinor : Infinity);
+    const vs = evenRows(g.v0, g.v1, maxV, Math.min(hz.maxWall, maxV));
+    pts = gridFromCentres(room.points, us, vs, g.dir, 0.12);
+  } else {
+    pts = cellLayout(room.points, rule, 0.12).points;
+  }
   if (!isRectangle(room.points)) {
     const { samples } = samplePolygon(room.points, 2500);
     pts = fillCoverage(room.points, pts, maxCoverageRadius(hz), samples);
   }
   pts = insetFromWalls(pts, room.points, (hz.minWall ?? 0.1) + 0.05);
-  return pts.map((p) => ({ id: uid('d'), sys: 'sprinkler', kind: 'pendent', x: p.x, y: p.y, roomId: room.id, k: hz.kFactor }));
+  return pts.map((p) => ({
+    id: uid('d'), sys: 'sprinkler', kind: 'pendent', x: p.x, y: p.y, roomId: room.id, k: hz.kFactor,
+    ...(level === 'void' ? { level: 'void', qr: true } : {}),
+  }));
 }
 
 export function detectorKind(room) {
@@ -148,24 +246,54 @@ export function sanitaryExempt(room) {
   return !!room.sanitary && polygonArea(room.points) < SANITARY_EXEMPT_AREA;
 }
 
-/** Detector type required in the room, or null. */
-export function requiredDetector(room) {
-  return sanitaryExempt(room) ? null : detectorKind(room);
+/** AS 1670.1 Cl 4.1.1: heat detectors not required in areas sprinkler-protected to AS 2118.1. */
+export function heatOmitted(room, rules) {
+  return detectorKind(room) === 'heat' && !!room.sprinklers && !!rules?.detection?.omitHeatWhenSprinklered;
 }
 
-export function designDetectors(room, rules) {
-  const kind = requiredDetector(room);
-  if (!kind) return [];
-  const dr = rules.detectors[kind];
-  const rule = { maxSpacing: dr.maxSpacing, maxWall: dr.maxWall, maxRadius: dr.maxRadius };
-  const lay = cellLayout(room.points, rule, 0.12);
-  let pts = lay.points;
-  if (!isRectangle(room.points)) {
-    const { samples } = samplePolygon(room.points, 2500);
-    pts = fillCoverage(room.points, pts, dr.maxRadius, samples);
+/** Detector type required in the room (below the ceiling), or null. */
+export function requiredDetector(room, rules) {
+  if (sanitaryExempt(room) || heatOmitted(room, rules)) return null;
+  return detectorKind(room);
+}
+
+/** Detector rules for a room at a level: { kind, rule, req } or null where none are required. */
+export function detectorRuleFor(room, rules, level = 'room') {
+  if (level === 'room') {
+    const kind = requiredDetector(room, rules);
+    return kind ? { kind, rule: rules.detectors[kind], req: null } : null;
   }
-  pts = insetFromWalls(pts, room.points, dr.minWall + 0.05);
-  return pts.map((p) => ({ id: uid('d'), sys: 'detector', kind, x: p.x, y: p.y, roomId: room.id }));
+  const req = voidDetectionRequirement(room, rules, voidMaxDepth(room));
+  return req.required ? { kind: req.kind, rule: req.rule, req } : null;
+}
+
+export function designDetectors(room, rules, level = 'room') {
+  const r = detectorRuleFor(room, rules, level);
+  if (!r) return [];
+  const { kind, rule } = r;
+  const minWall = rule.minWall ?? 0.3;
+  let pts;
+  if (slopedLevel(room) === level) {
+    // AS 1670.1 Cl 4.1.3 / 5.1.3: a row 0.5–1.5 m from the apex, detectors ≤ S apart along it; lower rows
+    // ≤ S apart and ≤ S from the outside wall (S = 7 m heat, 10 m smoke), measured horizontally.
+    const S = rule.maxSpacing;
+    const g = roofGeometry(room);
+    const width = g.u1 - g.u0;
+    let anchor = g.gable ? g.apexU + 1.0 : g.apexU === g.u0 ? g.u0 + 1.0 : g.u1 - 1.0;
+    anchor = Math.min(g.u1 - minWall, Math.max(g.u0 + minWall, anchor));
+    const us = width < 2 ? [anchor] : anchoredRows(g.u0, g.u1, anchor, S, S, true);
+    const vs = evenRows(g.v0, g.v1, S, S / 2);
+    pts = gridFromCentres(room.points, us, vs, g.dir, 0.12);
+  } else {
+    const grid = { maxSpacing: rule.maxSpacing, maxWall: rule.maxWall, maxRadius: rule.maxRadius || undefined };
+    pts = cellLayout(room.points, grid, 0.12).points;
+    if (!isRectangle(room.points) && rule.maxRadius) {
+      const { samples } = samplePolygon(room.points, 2500);
+      pts = fillCoverage(room.points, pts, rule.maxRadius, samples);
+    }
+  }
+  pts = insetFromWalls(pts, room.points, minWall + 0.05);
+  return pts.map((p) => ({ id: uid('d'), sys: 'detector', kind, x: p.x, y: p.y, roomId: room.id, ...(level === 'void' ? { level: 'void' } : {}) }));
 }
 
 export function speakerParams(room, rules) {
@@ -173,7 +301,8 @@ export function speakerParams(room, rules) {
   return {
     target: Math.max(room.sleeping ? ew.minSplSleeping : ew.minSpl, (room.ambient || 0) + ew.aboveAmbient),
     ear: room.sleeping ? ew.earHeightSleeping : ew.earHeight,
-    h: room.ceilingHeight || 2.7,
+    // raked ceiling: speakers modelled at the mean ceiling height
+    h: (room.ceilingHeight || 2.7) + (slopedLevel(room) === 'room' ? maxRise(room) / 2 : 0),
   };
 }
 
@@ -182,7 +311,7 @@ export const roomSamples = (room) => samplePolygon(room.points, 1500).samples;
 
 /**
  * True if every sample meets `target`, none exceeds `max`, and the difference between the loudest and
- * quietest point is within `spread` (AS 1670.1 Cl 3.22.3(a), (c)). Stops at the first failure.
+ * quietest point is within `spread` (AS 1670.4 Cl 4.7(b), (c)). Stops at the first failure.
  */
 function meetsSpl(samples, spk, h, ear, target, max, spread = Infinity) {
   let lo = Infinity, hi = -Infinity;
@@ -233,7 +362,7 @@ export function designSpeakers(room, rules) {
   }));
 
   // Option A – ceiling speakers on a grid: widest spacing first, lowest tap first. Spacing is limited to
-  // twice the mounting height (AS 1670.1 Cl 3.22.5(c)), with the outer rows half that from the walls.
+  // twice the mounting height (AS 1670.4 Cl 4.9(c)), with the outer rows half that from the walls.
   let ceiling = null;
   const maxS = Math.max(2, (rules.ewis.spacingFactor || 2) * h);
   for (let s = maxS; s >= 1.5 - EPS && !ceiling; s -= 0.25) {
@@ -278,19 +407,20 @@ export function designSpeakers(room, rules) {
 
 /**
  * Keep detectors and ceiling speakers clear of sprinklers / each other (≥ 0.5 m) by nudging them one at a
- * time – a move is kept only if the room still passes the checks for that system.
+ * time – a move is kept only if the room still passes the checks for that system. `fixed` are devices
+ * already in the room (e.g. the other system's) that are avoided but not moved or returned.
  */
-export function declutter(room, devices, rules, minSep = 0.5) {
+export function declutter(room, devices, rules, minSep = 0.5, fixed = []) {
   const out = devices.filter((d) => d.sys === 'sprinkler');
-  const placed = out.map((d) => ({ x: d.x, y: d.y }));
+  const ctx = [...fixed, ...out];
+  const placed = ctx.filter((d) => d.sys === 'sprinkler' || d.sys === 'detector' || d.sys === 'speaker').map((d) => ({ x: d.x, y: d.y }));
   const bb = bbox(room.points);
-  const alongX = bb.w >= bb.h;
-  // try moves along the room's long axis first
-  const dirs = (alongX ? [0, 4, 2, 6, 1, 3, 5, 7] : [2, 6, 0, 4, 1, 3, 5, 7]).map((k) => (k * Math.PI) / 4);
+  const dirs = (bb.w >= bb.h ? [0, 4, 2, 6, 1, 3, 5, 7] : [2, 6, 0, 4, 1, 3, 5, 7]).map((k) => (k * Math.PI) / 4);
+  const accepted = [];
   for (const sys of ['detector', 'speaker']) {
     const group = devices.filter((d) => d.sys === sys).map((d) => ({ ...d }));
-    const fails = (list) => validateRoom(room, [...out, ...list], rules).issues.filter((i) => i.sys === sys && i.level === 'error').length;
-    let base = fails(group);
+    const fails = (list) => validateRoom(room, [...ctx, ...accepted, ...list], rules).issues.filter((i) => i.sys === sys && i.level === 'error').length;
+    let base = group.length ? fails(group) : 0;
     for (let i = 0; i < group.length; i++) {
       const d = group[i];
       if (d.mount === 'wall' || !placed.some((p) => dist(p, d) < minSep)) continue;
@@ -305,18 +435,32 @@ export function declutter(room, devices, rules, minSep = 0.5) {
         }
       }
     }
-    out.push(...group);
+    accepted.push(...group);
     placed.push(...group.map((d) => ({ x: d.x, y: d.y })));
   }
-  return out;
+  return [...out, ...accepted];
 }
 
-export function designRoom(room, rules) {
-  return declutter(room, [
-    ...(room.sprinklers ? designSprinklers(room, rules) : []),
-    ...designDetectors(room, rules),
-    ...designSpeakers(room, rules),
-  ], rules);
+export const SYSTEMS = ['sprinkler', 'detection'];
+
+/**
+ * Design a room. `systems` – which systems to lay out ('sprinkler', 'detection'). `existing` – the room's
+ * current devices of the other system, kept clear of but not changed. Devices are laid out both below the
+ * ceiling ('room') and in the ceiling void ('void') where required.
+ */
+export function designRoom(room, rules, systems = SYSTEMS, existing = []) {
+  const out = [];
+  for (const level of ['room', 'void']) {
+    const list = [];
+    if (systems.includes('sprinkler')) list.push(...designSprinklers(room, rules, level));
+    if (systems.includes('detection')) {
+      list.push(...designDetectors(room, rules, level));
+      if (level === 'room') list.push(...designSpeakers(room, rules));
+    }
+    const fixed = existing.filter((d) => d.roomId === room.id && levelOf(d) === level && !systems.includes(systemOf(d)));
+    out.push(...(level === 'room' ? declutter(room, list, rules, 0.5, fixed) : declutter(room, list, rules, 0.3, fixed)));
+  }
+  return out;
 }
 
 export function designProject(project) {
@@ -337,94 +481,144 @@ function nearestNeighbour(list) {
 
 const thin = (pts, max = 400) => (pts.length <= max ? pts : pts.filter((_, i) => i % Math.ceil(pts.length / max) === 0));
 
-/** Check a room's devices against the rules. Returns issues, stats and uncovered sample points. */
+/** Check a room's devices against the rules, below the ceiling and in the ceiling void. */
 export function validateRoom(room, devices, rules) {
   const issues = [];
-  const uncovered = { sprinkler: [], detector: [], speaker: [] };
+  const uncovered = { sprinkler: [], detector: [], speaker: [], voidSprinkler: [], voidDetector: [] };
   const area = polygonArea(room.points);
   const mine = devices.filter((d) => d.roomId === room.id);
-  const spr = mine.filter((d) => d.sys === 'sprinkler');
-  const det = mine.filter((d) => d.sys === 'detector');
-  const spk = mine.filter((d) => d.sys === 'speaker');
+  const at = (sys, level) => mine.filter((d) => d.sys === sys && levelOf(d) === level);
+  const spk = at('speaker', 'room');
   const samples = roomSamples(room);
-  const stats = { area, sprinklers: spr.length, detectors: det.length, speakers: spk.length };
-  const add = (sys, level, msg) => issues.push({ sys, level, msg, roomId: room.id });
+  const stats = {
+    area, sprinklers: at('sprinkler', 'room').length, voidSprinklers: at('sprinkler', 'void').length,
+    detectors: at('detector', 'room').length, voidDetectors: at('detector', 'void').length, speakers: spk.length,
+  };
+  const add = (sys, level, msg, where = 'room') => issues.push({ sys, level, msg, roomId: room.id, where });
 
   for (const d of mine) {
-    if (!pointInPolygon(d, room.points)) add(d.sys, 'error', `A ${d.sys} sits outside the room boundary.`);
+    if (!pointInPolygon(d, room.points)) add(d.sys, 'error', `A ${d.sys} sits outside the room boundary.`, levelOf(d));
   }
 
   const preset = ROOM_TYPES[room.type];
-  if (preset && preset.hazard !== room.hazard) add('sprinkler', 'warn', `${preset.label} is normally ${preset.hazard}, not ${room.hazard} (${preset.ref}) – check the classification.`);
+  if (preset && preset.hazard !== room.hazard && room.sprinklers) add('sprinkler', 'warn', `${preset.label} is normally ${preset.hazard}, not ${room.hazard} (${preset.ref}) – check the classification.`);
+  const sloped = isSloped(room) ? slopedLevel(room) : null;
+  const geo = sloped ? roofGeometry(room) : null;
+  const apexDist = (p) => Math.abs(toUV(p, geo.dir).u - geo.apexU);
 
-  // Sprinklers
-  if (room.sprinklers) {
-    const hz = effectiveHazard(rules, room);
+  // ---------- Sprinklers (room and void)
+  for (const level of ['room', 'void']) {
+    const spr = at('sprinkler', level);
+    const { hz, req } = sprinklerRuleFor(room, rules, level);
+    const where = level === 'void' ? 'In the ceiling void: ' : '';
+    if (level === 'void' && req && req.mode !== 'none' && (room.voidDepth || 0) > 0) add('sprinkler', req.mode === 'firestops' ? 'warn' : 'info', `Ceiling void: ${req.reason} (${req.clause})`, 'void');
+    else if (level === 'void' && req && req.clause) add('sprinkler', 'info', `Ceiling void: ${req.reason} (${req.clause})`, 'void');
+    if (!hz) {
+      if (spr.length && level === 'room') add('sprinkler', 'info', 'Room is marked as not sprinkler-protected but contains sprinklers.');
+      continue;
+    }
     const R = maxCoverageRadius(hz);
-    const tag = `${room.hazard}${hz.reduced ? ' reduced coverage' : ''}`;
-    stats.areaPerHead = spr.length ? area / spr.length : null;
-    if (hz.method === 'storage') add('sprinkler', 'warn', 'High Hazard storage: sprinklers must be designed to AS 2118.1 Cl 11.5–11.6 (Km16.0+ storage sprinklers). The layout shown is a placeholder.');
-    if (!spr.length) add('sprinkler', 'error', 'No sprinklers in a sprinkler-protected room.');
-    else {
-      if (stats.areaPerHead > hz.maxArea + 1e-6) add('sprinkler', 'error', `Average area per sprinkler ${stats.areaPerHead.toFixed(1)} m² exceeds ${hz.maxArea} m² (${tag}).`);
-      const wallTight = spr.filter((d) => distToPolygonEdge(d, room.points) < (hz.minWall ?? 0.1) - 1e-6).length;
-      if (wallTight) add('sprinkler', 'error', `${wallTight} sprinkler(s) closer than ${(hz.minWall ?? 0.1) * 1000} mm to a wall (AS 2118.1 Cl 5.4).`);
-      const nn = nearestNeighbour(spr);
-      const tooClose = nn.filter((d) => d < hz.minSpacing - 1e-6).length;
-      const tooFar = spr.length > 1 ? nn.filter((d) => d > hz.maxSpacing + 1e-6).length : 0;
-      if (tooClose) add('sprinkler', 'warn', `${tooClose} sprinkler(s) closer than ${hz.minSpacing} m to another – baffles required (AS 2118.1 Cl 5.3).`);
-      if (tooFar) add('sprinkler', 'error', `${tooFar} sprinkler(s) more than ${hz.maxSpacing} m from the nearest sprinkler (${tag}).`);
-      uncovered.sprinkler = samples.filter((s) => !spr.some((p) => dist(p, s) <= R + 1e-6));
-      if (uncovered.sprinkler.length) add('sprinkler', 'error', `Part of the room is beyond the allowable sprinkler spacing / wall distance (${hz.maxSpacing} m / ${hz.maxWall} m, ${tag}).`);
-    }
-  } else if (spr.length) add('sprinkler', 'info', 'Room is marked as not sprinkler-protected but contains sprinklers.');
-
-  // Detectors
-  const kind = requiredDetector(room);
-  if (sanitaryExempt(room) && detectorKind(room)) add('detector', 'info', `Sanitary space under ${SANITARY_EXEMPT_AREA} m² – no detector required (AS 1670.1 Cl 3.28(f)) if it opens off a protected area.`);
-  if (kind) {
-    const dr = rules.detectors[kind];
-    if (!det.length) add('detector', 'error', `No ${kind} detector in the room.`);
-    else {
-      uncovered.detector = samples.filter((s) => !det.some((p) => dist(p, s) <= dr.maxRadius + 1e-6));
-      if (uncovered.detector.length) add('detector', 'error', `Part of the ceiling is more than ${dr.maxRadius} m from a ${kind} detector.`);
-      const nn = nearestNeighbour(det);
-      if (det.length > 1 && nn.some((d) => d > dr.maxSpacing + 1e-6)) add('detector', 'error', `Detector spacing exceeds ${dr.maxSpacing} m.`);
-      const nearWall = det.filter((d) => distToPolygonEdge(d, room.points) < dr.minWall - 1e-6).length;
-      if (nearWall) add('detector', 'error', `${nearWall} detector(s) closer than ${dr.minWall} m to a wall (AS 1670.1 Cl ${kind === 'smoke' ? '5.1.4' : '4.1.4'}).`);
-      if (det.some((d) => d.kind !== kind)) add('detector', 'warn', `Room is set to ${kind} detection but contains other detector types.`);
-    }
-    if ((room.ceilingHeight || 0) > dr.maxHeight) {
-      add('detector', kind === 'smoke' ? 'error' : 'warn', kind === 'smoke'
-        ? `Ceiling height ${room.ceilingHeight} m: point smoke detectors are limited to 12 m – use ASD or beam detection (AS 1670.1 Cl 5.1.1).`
-        : `Ceiling height ${room.ceilingHeight} m: heat detectors are not generally suitable above 9 m (AS 1670.1 App. M.3.1).`);
+    const tag = level === 'void' ? hz.label : `${room.hazard}${hz.reduced ? ' reduced coverage' : ''}`;
+    const aph = spr.length ? area / spr.length : null;
+    if (level === 'room') stats.areaPerHead = aph; else stats.voidAreaPerHead = aph;
+    if (hz.method === 'storage') add('sprinkler', 'warn', `${where}High Hazard storage: sprinklers must be designed to AS 2118.1 Cl 11.5–11.6 (Km16.0+ storage sprinklers). The layout shown is a placeholder.`, level);
+    if (!spr.length) { add('sprinkler', 'error', level === 'void' ? 'No sprinklers in the ceiling void.' : 'No sprinklers in a sprinkler-protected room.', level); continue; }
+    if (aph > hz.maxArea + 1e-6) add('sprinkler', 'error', `${where}average area per sprinkler ${aph.toFixed(1)} m² exceeds ${hz.maxArea} m² (${tag}).`, level);
+    const wallTight = spr.filter((d) => distToPolygonEdge(d, room.points) < (hz.minWall ?? 0.1) - 1e-6).length;
+    if (wallTight) add('sprinkler', 'error', `${where}${wallTight} sprinkler(s) closer than ${(hz.minWall ?? 0.1) * 1000} mm to a wall (AS 2118.1 Cl 5.4).`, level);
+    const nn = nearestNeighbour(spr);
+    const tooClose = nn.filter((d) => d < hz.minSpacing - 1e-6).length;
+    const tooFar = spr.length > 1 ? nn.filter((d) => d > hz.maxSpacing + 1e-6).length : 0;
+    if (tooClose) add('sprinkler', 'warn', `${where}${tooClose} sprinkler(s) closer than ${hz.minSpacing} m to another – baffles required (AS 2118.1 Cl 5.3).`, level);
+    if (tooFar) add('sprinkler', 'error', `${where}${tooFar} sprinkler(s) more than ${hz.maxSpacing} m from the nearest sprinkler (${tag}).`, level);
+    const un = samples.filter((smp) => !spr.some((p) => dist(p, smp) <= R + 1e-6));
+    uncovered[level === 'void' ? 'voidSprinkler' : 'sprinkler'] = un;
+    if (un.length) add('sprinkler', 'error', `${where}part of the area is beyond the allowable sprinkler spacing / wall distance (${hz.maxSpacing} m / ${hz.maxWall} m, ${tag}).`, level);
+    if (sloped === level) {
+      add('sprinkler', 'info', `${where}roof slope ${room.roofSlope}° – sprinkler deflectors parallel to the slope; spacing measured horizontally (AS 2118.1 Cl 5.5.3(a),(b)).`, level);
+      if (room.roofSlope > ONE_IN_THREE) {
+        // within 750 mm of the apex measured along the slope
+        const band = 0.75 * Math.cos((room.roofSlope * Math.PI) / 180);
+        const atApex = spr.filter((d) => apexDist(d) <= band + 1e-6);
+        const need = Math.max(1, Math.ceil((geo.v1 - geo.v0) / hz.maxSpacing - 1e-9));
+        if (atApex.length < need) add('sprinkler', 'error', `${where}roof slope ${room.roofSlope}° is steeper than 1 in 3 – a row of sprinklers is required at the apex or within 750 mm of it (AS 2118.1 Cl 5.5.3(c)).`, level);
+      }
     }
   }
 
-  // Speakers
+  // ---------- Detectors (room and void)
+  if (sanitaryExempt(room) && detectorKind(room)) add('detector', 'info', `Sanitary space under ${SANITARY_EXEMPT_AREA} m² – no detector required (AS 1670.1 Cl 3.28(f)) if it opens off a protected area.`);
+  if (heatOmitted(room, rules) && !sanitaryExempt(room)) add('detector', 'info', 'Heat detection not required – the room is sprinkler-protected to AS 2118.1 (AS 1670.1 Cl 4.1.1). Change this under Project & rules if heat detectors are wanted.');
+  for (const level of ['room', 'void']) {
+    const det = at('detector', level);
+    const r = detectorRuleFor(room, rules, level);
+    const where = level === 'void' ? 'In the ceiling void: ' : '';
+    if (level === 'void' && (room.voidDepth || 0) > 0) {
+      const req = voidDetectionRequirement(room, rules, voidMaxDepth(room));
+      add('detector', 'info', `Ceiling void: ${req.reason}${req.clause ? ` (${req.clause})` : ''}`, 'void');
+    }
+    if (!r) continue;
+    const { kind, rule } = r;
+    const unKey = level === 'void' ? 'voidDetector' : 'detector';
+    const h = surfaceMaxHeight(room, level);
+    if (level === 'room' && h > rule.maxHeight) {
+      add('detector', kind === 'smoke' ? 'error' : 'warn', kind === 'smoke'
+        ? `Ceiling up to ${h.toFixed(1)} m high: point smoke detectors are limited to 12 m – use ASD or beam detection (AS 1670.1 Cl 5.1.1).`
+        : `Ceiling up to ${h.toFixed(1)} m high: heat detectors are not generally suitable above 9 m (AS 1670.1 App. M.3.1).`);
+    }
+    if (!det.length) { add('detector', 'error', `${where}no ${kind} detector${level === 'void' ? ' in the ceiling void' : ' in the room'}.`, level); continue; }
+    const S = rule.maxSpacing;
+    const clauseWall = kind === 'smoke' ? '5.1.4' : '4.1.4';
+    const nearWall = det.filter((d) => distToPolygonEdge(d, room.points) < (rule.minWall ?? 0.3) - 1e-6).length;
+    if (nearWall) add('detector', 'error', `${where}${nearWall} detector(s) closer than ${rule.minWall ?? 0.3} m to a wall (AS 1670.1 Cl ${clauseWall}).`, level);
+    if (det.some((d) => d.kind !== kind)) add('detector', 'warn', `${where}set to ${kind} detection but contains other detector types.`, level);
+    let un;
+    if (sloped === level) {
+      // AS 1670.1 Cl 4.1.3 / 5.1.3 – rows ≤ S apart across the slope (and ≤ S from the low wall), ≤ S apart along
+      // the rows; a row 0.5–1.5 m from the apex.
+      const cl = kind === 'smoke' ? '5.1.3' : '4.1.3';
+      un = samples.filter((smp) => {
+        const a = toUV(smp, geo.dir);
+        return !det.some((d) => { const b = toUV(d, geo.dir); return Math.abs(a.u - b.u) <= S + 1e-6 && Math.abs(a.v - b.v) <= S / 2 + 1e-6; });
+      });
+      if (un.length) add('detector', 'error', `${where}sloping ceiling – detector rows must be ≤ ${S} m apart (and ≤ ${S} m from the low wall), with detectors ≤ ${S} m apart along each row (AS 1670.1 Cl ${cl}).`, level);
+      if (!det.some((d) => apexDist(d) <= 1.5 + 1e-6)) add('detector', 'error', `${where}sloping ceiling – a row of detectors is required 0.5–1.5 m from the apex (AS 1670.1 Cl ${cl}).`, level);
+      else if (!det.some((d) => apexDist(d) >= 0.5 - 1e-6 && apexDist(d) <= 1.5 + 1e-6)) add('detector', 'warn', `${where}apex detectors should be at least 0.5 m from the apex (AS 1670.1 Cl ${cl}).`, level);
+    } else if (rule.maxRadius) {
+      un = samples.filter((smp) => !det.some((p) => dist(p, smp) <= rule.maxRadius + 1e-6));
+      if (un.length) add('detector', 'error', `${where}part of the ceiling is more than ${rule.maxRadius} m from a ${kind} detector.`, level);
+      const nn = nearestNeighbour(det);
+      if (det.length > 1 && nn.some((d) => d > S + 1e-6)) add('detector', 'error', `${where}detector spacing exceeds ${S} m.`, level);
+    } else {
+      // void up to 2 m high: ≤ S between detectors, ≤ maxWall to walls (checked conservatively as ≤ S/2 each way)
+      un = samples.filter((smp) => !det.some((p) => Math.abs(p.x - smp.x) <= S / 2 + 1e-6 && Math.abs(p.y - smp.y) <= S / 2 + 1e-6));
+      if (un.length) add('detector', 'error', `${where}detectors must be ≤ ${S} m apart and ≤ ${rule.maxWall} m from walls (${r.req?.clause || 'AS 1670.1'}).`, level);
+    }
+    uncovered[unKey] = un;
+  }
+
+  // ---------- Speakers
   if (room.ewis) {
     const { target, ear, h } = speakerParams(room, rules);
     stats.splTarget = target;
     if (!spk.length) add('speaker', 'error', 'No EWIS speaker in the room.');
     else {
-      const levels = samples.map((s) => splAt(s, spk, h, ear));
+      const levels = samples.map((smp) => splAt(smp, spk, h, ear));
       stats.splMin = Math.min(...levels);
       stats.splMax = Math.max(...levels);
       uncovered.speaker = samples.filter((_, i) => levels[i] < target - 1e-6);
-      if (uncovered.speaker.length) add('speaker', 'error', `Predicted SPL down to ${stats.splMin.toFixed(1)} dB(A) – target ${target} dB(A).`);
-      if (stats.splMax > rules.ewis.maxSpl) add('speaker', 'error', `Predicted SPL up to ${stats.splMax.toFixed(1)} dB(A) exceeds ${rules.ewis.maxSpl} dB(A) – reduce taps (AS 1670.1 Cl 3.22.3(a)).`);
+      if (uncovered.speaker.length) add('speaker', 'error', `Predicted SPL down to ${stats.splMin.toFixed(1)} dB(A) – target ${target} dB(A) (AS 1670.4 Cl 4.7(b)).`);
+      if (stats.splMax > rules.ewis.maxSpl) add('speaker', 'error', `Predicted SPL up to ${stats.splMax.toFixed(1)} dB(A) exceeds ${rules.ewis.maxSpl} dB(A) – reduce taps (AS 1670.4 Cl 4.7(b)).`);
       const spread = rules.ewis.maxSpread ?? Infinity;
-      if (stats.splMax - stats.splMin > spread + 1e-6) add('speaker', 'error', `SPL varies by ${(stats.splMax - stats.splMin).toFixed(1)} dB across the room – limit is ${spread} dB (AS 1670.1 Cl 3.22.3(c)).`);
+      if (stats.splMax - stats.splMin > spread + 1e-6) add('speaker', 'error', `SPL varies by ${(stats.splMax - stats.splMin).toFixed(1)} dB across the room – limit is ${spread} dB (AS 1670.4 Cl 4.7(c)).`);
       const spacing = (rules.ewis.spacingFactor || 2) * h;
       const nnSpk = nearestNeighbour(spk.filter((d) => d.mount !== 'wall'));
-      if (nnSpk.length > 1 && nnSpk.some((d) => d > spacing + 1e-6)) add('speaker', 'info', `Ceiling speakers more than ${spacing.toFixed(1)} m (2 × mounting height) apart – speech intelligibility must be measured (AS 1670.1 Cl 3.22.5).`);
+      if (nnSpk.length > 1 && nnSpk.some((d) => d > spacing + 1e-6)) add('speaker', 'info', `Ceiling speakers more than ${spacing.toFixed(1)} m (2 × mounting height) apart – speech intelligibility must be measured (AS 1670.4 Cl 4.9).`);
     }
-    if ((room.ambient || 0) > (rules.ewis.vadAbove ?? 85)) add('speaker', 'warn', `Ambient noise above ${rules.ewis.vadAbove ?? 85} dB(A) – visual alarm devices required (AS 1670.1 Cl 3.22.4(b)).`);
+    if ((room.ambient || 0) > (rules.ewis.vadAbove ?? 85)) add('speaker', 'warn', `Ambient noise above ${rules.ewis.vadAbove ?? 85} dB(A) – visual alarm devices required (AS 1670.4 Cl 4.6(b)).`);
   }
 
-  uncovered.sprinkler = thin(uncovered.sprinkler);
-  uncovered.detector = thin(uncovered.detector);
-  uncovered.speaker = thin(uncovered.speaker);
+  for (const k of Object.keys(uncovered)) uncovered[k] = thin(uncovered[k]);
   return { issues, stats, uncovered };
 }
 
@@ -450,30 +644,39 @@ export function validateProject(project) {
 export function hydraulicSummary(project) {
   const rules = project.rules;
   const groups = new Map();
-  for (const r of project.rooms.filter((x) => x.sprinklers)) {
-    const hz = effectiveHazard(rules, r);
-    const key = hz.key === 'HHP' ? `HHP:${hz.process}` : hz.key;
-    if (!groups.has(key)) groups.set(key, { hz, rooms: [] });
-    groups.get(key).rooms.push(r);
+  for (const r of project.rooms) {
+    for (const level of ['room', 'void']) {
+      const { hz } = sprinklerRuleFor(r, rules, level);
+      if (!hz) continue;
+      // OH under a roof sloping > 6° (where the slope is over the sprinklers): Table 10.2.3 arrays
+      const slopedOH = hz.slopedHeads && slopedLevel(r) === level && r.roofSlope > OH_SLOPE_ARRAYS_ABOVE;
+      const key = `${level}:${hz.key}${hz.process ? `:${hz.process}` : ''}${slopedOH ? ':sloped' : ''}`;
+      if (!groups.has(key)) groups.set(key, { hz, level, slopedOH, rooms: [] });
+      groups.get(key).rooms.push(r);
+    }
   }
   const rows = [];
-  for (const [key, { hz, rooms }] of groups) {
+  for (const [key, { hz, level, slopedOH, rooms }] of groups) {
     const ids = new Set(rooms.map((r) => r.id));
+    const mine = project.devices.filter((d) => d.sys === 'sprinkler' && levelOf(d) === level && ids.has(d.roomId));
     let areaPerHead = 0;
     for (const r of rooms) {
-      const n = project.devices.filter((d) => d.roomId === r.id && d.sys === 'sprinkler').length;
+      const n = mine.filter((d) => d.roomId === r.id).length;
       if (n) areaPerHead = Math.max(areaPerHead, polygonArea(r.points) / n);
     }
     const K = hz.kFactor;
     const row = {
-      key, hazard: hz.key, label: hz.label + (hz.processLabel ? ` – ${hz.processLabel}` : ''), method: hz.method, basis: hz.basis,
-      kFactor: K, note: hz.note, totalHeads: project.devices.filter((d) => d.sys === 'sprinkler' && ids.has(d.roomId)).length,
+      key, level, hazard: hz.key.replace(/^VOID-/, '').replace('SK', 'LH'),
+      label: hz.label + (hz.processLabel ? ` – ${hz.processLabel}` : '') + (slopedOH ? ' – roof > 6°' : ''),
+      method: hz.method, basis: slopedOH ? `${hz.slopedHeads} sprinklers at ≥ ${hz.flowPerHead} L/min each – roof slope > 6° (Cl 10.2.3, Table 10.2.3)` : hz.basis,
+      kFactor: K, note: level === 'void' ? 'Ceiling-void sprinklers are calculated separately from the sprinklers below and are not added to them; the water supply must meet the greater demand (AS 2118.1 Cl 5.8.4, 10.5.4).' : hz.note,
+      totalHeads: mine.length,
     };
     if (hz.method === 'heads') {
       const qMinP = hz.minPressure ? flowAtKpa(K, hz.minPressure) : 0;
       const qHead = Math.max(hz.flowPerHead || 0, qMinP);
       Object.assign(row, {
-        designHeads: hz.heads, qHead, pHead: kpaForFlow(K, qHead), duration: hz.duration,
+        designHeads: slopedOH ? hz.slopedHeads : hz.heads, qHead, pHead: kpaForFlow(K, qHead), duration: hz.duration,
         governedBy: (hz.flowPerHead || 0) >= qMinP ? `${hz.flowPerHead} L/min minimum flow` : `${hz.minPressure} kPa minimum pressure`,
       });
     } else if (hz.method === 'density') {
@@ -510,7 +713,11 @@ export function ewisSummary(project) {
     watts += s.tap || 0;
   }
   const spare = project.rules.ewis.amplifierSpare;
+  // AS 1670.4 Cl 2.5(a): one transmission path fault may affect ≤ one level and ≤ 2000 m²
+  const served = project.rooms.filter((r) => r.ewis).reduce((a, r) => a + polygonArea(r.points), 0);
+  const circuitArea = project.rules.ewis.maxCircuitArea || 2000;
   return {
+    area: served, circuitArea, minCircuits: served ? Math.ceil(served / circuitArea) : 0,
     count: spk.length,
     groups: Object.entries(groups).map(([k, n]) => { const [model, tap] = k.split('|'); return { model, tap: +tap, count: n, watts: n * +tap }; }),
     watts,
@@ -521,23 +728,26 @@ export function ewisSummary(project) {
 
 export function detectorSummary(project) {
   const det = project.devices.filter((d) => d.sys === 'detector');
-  return { smoke: det.filter((d) => d.kind === 'smoke').length, heat: det.filter((d) => d.kind === 'heat').length, total: det.length };
+  return {
+    smoke: det.filter((d) => d.kind === 'smoke').length, heat: det.filter((d) => d.kind === 'heat').length, total: det.length,
+    void: det.filter((d) => levelOf(d) === 'void').length,
+  };
 }
 
-/** Device schedule with tag numbers, ordered by room then position. */
-export function deviceSchedule(project) {
+/** Device schedule with tag numbers, ordered by room then position. `systems` filters by system. */
+export function deviceSchedule(project, systems = SYSTEMS) {
   const prefix = { sprinkler: 'SPR', smoke: 'SD', heat: 'HD', speaker: 'SPK' };
   const counters = {};
   const roomName = Object.fromEntries(project.rooms.map((r) => [r.id, r.name]));
   const roomIndex = Object.fromEntries(project.rooms.map((r, i) => [r.id, i]));
-  const sorted = project.devices.slice().sort((a, b) =>
+  const sorted = project.devices.filter((d) => systems.includes(systemOf(d))).sort((a, b) =>
     (roomIndex[a.roomId] ?? 1e9) - (roomIndex[b.roomId] ?? 1e9) || a.y - b.y || a.x - b.x);
   return sorted.map((d) => {
-    const p = d.sys === 'detector' ? prefix[d.kind] : prefix[d.sys];
+    const p = (d.sys === 'detector' ? prefix[d.kind] : prefix[d.sys]) + (levelOf(d) === 'void' ? 'V' : '');
     counters[p] = (counters[p] || 0) + 1;
     return {
       id: d.id, tag: `${p}-${String(counters[p]).padStart(3, '0')}`, sys: d.sys, kind: d.kind,
-      room: roomName[d.roomId] || '—', x: d.x, y: d.y, tap: d.tap, k: d.k,
+      room: roomName[d.roomId] || '—', level: levelOf(d) === 'void' ? 'Ceiling void' : 'Room', x: d.x, y: d.y, tap: d.tap, k: d.k,
     };
   });
 }

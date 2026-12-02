@@ -8,10 +8,11 @@ import { renderLayers, makeView } from './render.js';
 import { importPlan, pxPerMFromRatio } from './importer.js';
 import { exportPng, exportCsv, openReport } from './report.js';
 import { sampleRooms } from './sample.js';
-import { designRoom, validateProject, uid } from '../../core/design.js';
+import { designRoom, validateProject, uid, systemOf, levelOf, SYSTEMS, sprinklerRuleFor } from '../../core/design.js';
 import { pointInPolygon, dist, distToSegment, polygonArea, polygonCentroid, bbox } from '../../core/geometry.js';
 import { ROOM_TYPES, DEFAULT_ROOM_TYPE, typeDefaults } from '../../standards/roomTypes.js';
 import { Panels } from './panels.js';
+import { VOID_DEFAULTS } from '../../standards/concealed.js';
 import { ICONS } from './icons.js';
 
 const TOOLS = [
@@ -23,11 +24,20 @@ const TOOLS = [
   { id: 'calibrate', key: 'c', label: 'Calibrate plan scale (C)', icon: 'calibrate' },
   { id: 'measure', key: 'm', label: 'Measure distance (M)', icon: 'measure' },
   { sep: true },
-  { id: 'add-sprinkler', key: '1', label: 'Place sprinkler (1)', icon: 'sprinkler' },
-  { id: 'add-smoke', key: '2', label: 'Place smoke detector (2)', icon: 'smoke' },
-  { id: 'add-heat', key: '3', label: 'Place heat detector (3)', icon: 'heat' },
-  { id: 'add-speaker', key: '4', label: 'Place EWIS speaker (4)', icon: 'speaker' },
+  { id: 'add-sprinkler', key: '1', label: 'Place sprinkler (1)', icon: 'sprinkler', system: 'sprinkler' },
+  { id: 'add-smoke', key: '1', label: 'Place smoke detector (1)', icon: 'smoke', system: 'detection' },
+  { id: 'add-heat', key: '2', label: 'Place heat detector (2)', icon: 'heat', system: 'detection' },
+  { id: 'add-speaker', key: '3', label: 'Place EWIS speaker (3)', icon: 'speaker', system: 'detection' },
 ];
+
+export const SYSTEM_INFO = {
+  sprinkler: { label: 'Sprinklers', std: 'AS 2118.1:2017', sys: ['sprinkler'], color: '#d62828' },
+  detection: { label: 'Detection & EWIS', std: 'AS 1670.1:2018 · AS 1670.4:2018', sys: ['detector', 'speaker'], color: '#2563eb' },
+};
+
+/** Per-system manual-edit flags (auto design leaves manually edited systems alone). */
+export const isManual = (room, system) => !!room.manualSys?.[system];
+export const setManual = (room, system, v = true) => { room.manualSys = { ...(room.manualSys || {}), [system]: v }; };
 
 const HINTS = {
   select: 'Click a room or device to select · drag to move · drag corner handles to reshape · double-click an edge to add a corner, a corner to remove it · drag empty space to pan · Del deletes',
@@ -44,7 +54,8 @@ const HINTS = {
 
 const LAYERS = [
   ['plan', 'Plan'], ['grid', 'Grid'], ['rooms', 'Rooms'], ['labels', 'Labels'],
-  ['sprinkler', 'Sprinklers'], ['detector', 'Detectors'], ['speaker', 'Speakers'],
+  ['sprinkler', 'Sprinklers', 'sprinkler'], ['detector', 'Detectors', 'detection'], ['speaker', 'Speakers', 'detection'],
+  ['void', 'Ceiling-void devices'], ['other', 'Other system (faded)'],
   ['coverage', 'Coverage'], ['problems', 'Problems'],
 ];
 
@@ -61,7 +72,9 @@ class Designer {
     this.tool = 'select';
     this.selRooms = new Set();
     this.selDevices = new Set();
-    this.layers = { plan: true, grid: true, rooms: true, labels: true, sprinkler: true, detector: true, speaker: true, coverage: false, problems: true, ...loadPref('fht.layers', {}) };
+    this.layers = { plan: true, grid: true, rooms: true, labels: true, sprinkler: true, detector: true, speaker: true, void: true, other: true, coverage: false, problems: true, ...loadPref('fht.layers', {}) };
+    this.system = SYSTEM_INFO[loadPref('fht.system', 'sprinkler')] ? loadPref('fht.system', 'sprinkler') : 'sprinkler';
+    this.placeVoid = false;
     this.autoDesign = loadPref('fht.autoDesign', true);
     this.lastRoomType = DEFAULT_ROOM_TYPE;
     this.validation = { byRoom: {}, orphans: [] };
@@ -93,14 +106,26 @@ class Designer {
       return b;
     });
 
-    this.layerMenu = h('div', { class: 'menu', hidden: true },
-      ...LAYERS.map(([k, label]) => h('label', { class: 'menu-check' },
-        h('input', { type: 'checkbox', checked: this.layers[k], onchange: (e) => { this.layers[k] = e.target.checked; savePref('fht.layers', this.layers); this.render(); } }),
-        label)));
+    this.layerMenu = h('div', { class: 'menu', hidden: true });
     const layerBtn = h('button', { class: 'btn small', onclick: (e) => { e.stopPropagation(); this.layerMenu.hidden = !this.layerMenu.hidden; } }, 'Layers ▾');
     document.addEventListener('click', (e) => { if (!this.layerMenu.contains(e.target)) this.layerMenu.hidden = true; });
 
     this.autoChk = h('input', { type: 'checkbox', checked: this.autoDesign, onchange: (e) => { this.autoDesign = e.target.checked; savePref('fht.autoDesign', this.autoDesign); if (this.autoDesign) this.redesignAuto(); } });
+
+    this.voidChk = h('input', { type: 'checkbox', onchange: (e) => { this.placeVoid = e.target.checked; } });
+    this.voidToggle = h('label', { class: 'chk void-toggle', title: 'Devices placed with the tools go in the ceiling void above this room' }, this.voidChk, 'In ceiling void');
+
+    this.sysTabs = {};
+    const sysTab = (id, icon) => {
+      const b = h('button', { class: `sys-tab ${id}`, onclick: () => this.setSystem(id) },
+        h('span', { class: 'sys-ico', html: ICONS[icon] }),
+        h('span', { class: 'sys-text' }, h('b', {}, SYSTEM_INFO[id].label), h('small', {}, SYSTEM_INFO[id].std)),
+        h('span', { class: 'sys-count' }));
+      this.sysTabs[id] = b;
+      return b;
+    };
+    const sysBar = h('div', { class: 'sys-tabs' }, sysTab('sprinkler', 'sprinkler'), sysTab('detection', 'smoke'),
+      h('span', { class: 'grow' }), h('span', { class: 'sys-hint muted small' }, 'Rooms and the floor plan are shared – each tab designs its own system.'));
 
     const toolbar = h('div', { class: 'fp-toolbar' },
       h('div', { class: 'tb-group' },
@@ -111,9 +136,9 @@ class Designer {
         tb('undo', 'Undo (Ctrl+Z)', () => this.onCommand('undo')),
         tb('redo', 'Redo (Ctrl+Shift+Z)', () => this.onCommand('redo')),
         tb('fit', 'Zoom to fit (Ctrl+0)', () => this.zoomToFit())),
-      h('div', { class: 'tb-group' }, ...toolEls),
+      h('div', { class: 'tb-group' }, ...toolEls, this.voidToggle),
       h('div', { class: 'tb-group' },
-        h('button', { class: 'btn primary', title: 'Lay out sprinklers, detectors and speakers in every room', onclick: () => this.designAll() }, h('span', { html: ICONS.wand }), 'Design all'),
+        this.designBtn = h('button', { class: 'btn primary', title: 'Lay out this system in every room', onclick: () => this.designAll() }, h('span', { html: ICONS.wand }), h('span', { class: 'design-label' }, 'Design all')),
         h('label', { class: 'chk', title: 'Automatically re-design a room when it is drawn or edited (rooms with manual device edits are left alone)' }, this.autoChk, 'Auto'),
         h('div', { class: 'menu-wrap' }, layerBtn, this.layerMenu),
         h('button', { class: 'btn small', onclick: () => this.onCommand('report') }, 'Report'),
@@ -152,7 +177,7 @@ class Designer {
     };
     const statusBar = h('div', { class: 'fp-status' }, this.status.pos, this.status.zoom, this.status.scale, this.status.hint);
 
-    this.root.append(h('div', { class: 'fp' }, toolbar, h('div', { class: 'fp-body' }, this.canvasEl, this.inspector), statusBar));
+    this.root.append(h('div', { class: 'fp' }, sysBar, toolbar, h('div', { class: 'fp-body' }, this.canvasEl, this.inspector), statusBar));
 
     // Events
     this.svg.addEventListener('pointerdown', (e) => this.onPointerDown(e));
@@ -166,6 +191,46 @@ class Designer {
     window.addEventListener('keyup', (e) => { if (e.code === 'Space') { this.space = false; this.updateCursor(); } });
     if (!platform.isDesktop) window.addEventListener('beforeunload', (e) => { if (this.store.dirty) { e.preventDefault(); e.returnValue = ''; } });
     this.setTool('select');
+    this.setSystem(this.system, true);
+  }
+
+  // ------------------------------------------------------------------ systems
+  /** Switch between the Sprinklers and Detection & EWIS tabs. */
+  setSystem(id, initial = false) {
+    this.system = id;
+    savePref('fht.system', id);
+    for (const [k, b] of Object.entries(this.sysTabs)) b.classList.toggle('active', k === id);
+    for (const t of TOOLS) if (t.system && this.toolButtons[t.id]) this.toolButtons[t.id].hidden = t.system !== id;
+    const tool = TOOLS.find((t) => t.id === this.tool);
+    if (tool?.system && tool.system !== id) this.setTool('select');
+    this.designBtn.querySelector('.design-label').textContent = id === 'sprinkler' ? 'Design sprinklers' : 'Design detection';
+    // only this system's devices can be selected
+    for (const d of this.project.devices) if (this.selDevices.has(d.id) && systemOf(d) !== id) this.selDevices.delete(d.id);
+    this.buildLayerMenu();
+    if (!initial) { this.panels.update(true); this.render(); }
+  }
+
+  buildLayerMenu() {
+    this.layerMenu.innerHTML = '';
+    for (const [k, label, sys] of LAYERS) {
+      if (sys && sys !== this.system) continue;
+      this.layerMenu.append(h('label', { class: 'menu-check' },
+        h('input', { type: 'checkbox', checked: this.layers[k], onchange: (e) => { this.layers[k] = e.target.checked; savePref('fht.layers', this.layers); this.render(); } }),
+        label));
+    }
+  }
+
+  /** Layers as drawn: device layers only for the active system. */
+  effectiveLayers() {
+    const L = { ...this.layers };
+    for (const [k, , sys] of LAYERS) if (sys && sys !== this.system) L[k] = false;
+    return L;
+  }
+
+  /** Is a device selectable / editable in the active tab? */
+  active(d) {
+    const L = this.effectiveLayers();
+    return systemOf(d) === this.system && L[d.sys] && !(levelOf(d) === 'void' && !L.void);
   }
 
   isVisible() { return !this.root.hidden; }
@@ -268,8 +333,14 @@ class Designer {
     // problem devices: those outside their room
     const problemDevices = p.devices.filter((d) => { const r = p.rooms.find((x) => x.id === d.roomId); return !r || !pointInPolygon(d, r.points); }).map((d) => d.id);
 
+    for (const [id, b] of Object.entries(this.sysTabs)) {
+      const n = p.devices.filter((d) => systemOf(d) === id).length;
+      const errs = Object.values(this.validation.byRoom).flatMap((v) => v.issues).filter((i) => i.level === 'error' && (i.sys === 'sprinkler') === (id === 'sprinkler')).length;
+      b.querySelector('.sys-count').innerHTML = `${n} device${n === 1 ? '' : 's'}${errs ? ` · <em>${errs} issue${errs === 1 ? '' : 's'}</em>` : ''}`;
+    }
+    this.voidToggle.hidden = !p.rooms.some((r) => r.voidDepth > 0);
     this.layersEl.innerHTML = renderLayers(p, this.v(), {
-      layers: this.layers, selRooms: this.selRooms, selDevices: this.selDevices, validation: this.validation,
+      layers: this.effectiveLayers(), faded: this.layers.other ? new Set(SYSTEMS.filter((x) => x !== this.system)) : null, selRooms: this.selRooms, selDevices: this.selDevices, validation: this.validation,
       rules: p.rules, showHandles: this.tool === 'select', temp: this.tempMarkup(), problemDevices,
     });
 
@@ -375,7 +446,7 @@ class Designer {
     const tol = 11 / this.view.zoom;
     let best = null, bd = tol;
     for (const d of this.project.devices) {
-      if (!this.layers[d.sys]) continue;
+      if (!this.active(d)) continue;
       const dd = dist(w, d);
       if (dd < bd) { bd = dd; best = d; }
     }
@@ -566,7 +637,7 @@ class Designer {
       case 'box': {
         const bb = bbox([d.a, d.b]);
         const inBox = (p) => p.x >= bb.minX && p.x <= bb.maxX && p.y >= bb.minY && p.y <= bb.maxY;
-        this.selDevices = new Set(this.project.devices.filter((x) => this.layers[x.sys] && inBox(x)).map((x) => x.id));
+        this.selDevices = new Set(this.project.devices.filter((x) => this.active(x) && inBox(x)).map((x) => x.id));
         if (!this.selDevices.size) this.selRooms = new Set(this.project.rooms.filter((r) => r.points.every(inBox)).map((r) => r.id));
         this.panels.update(); this.render();
         return;
@@ -584,7 +655,7 @@ class Designer {
             const r = this.roomAt(o.d);
             if (r) { o.d.roomId = r.id; touched.add(r.id); }
           }
-          for (const id of touched) { const r = this.project.rooms.find((x) => x.id === id); if (r) r.manual = true; }
+          for (const id of touched) { const r = this.project.rooms.find((x) => x.id === id); if (r) setManual(r, this.system); }
           this.store.emit('change');
         }
         return;
@@ -663,7 +734,7 @@ class Designer {
       e.preventDefault();
       return;
     }
-    const tool = TOOLS.find((x) => x.key === e.key.toLowerCase());
+    const tool = TOOLS.find((x) => x.key === e.key.toLowerCase() && (!x.system || x.system === this.system));
     if (tool) this.setTool(tool.id);
   }
 
@@ -671,7 +742,7 @@ class Designer {
   addRoom(points) {
     const type = ROOM_TYPES[this.lastRoomType] ? this.lastRoomType : DEFAULT_ROOM_TYPE;
     const n = this.project.rooms.length + 1;
-    const room = { id: uid('r'), name: `Room ${n}`, ...typeDefaults(type), sprinklers: true, ceilingHeight: 2.7, points };
+    const room = { id: uid('r'), name: `Room ${n}`, ...ROOM_SHAPE_DEFAULTS, ...typeDefaults(type), sprinklers: true, ceilingHeight: 2.7, points };
     this.store.checkpoint();
     this.project.rooms.push(room);
     if (this.autoDesign) this.project.devices.push(...designRoom(room, this.project.rules));
@@ -690,13 +761,23 @@ class Designer {
 
   /** Called after room geometry edits (an undo checkpoint has already been taken). */
   geometryChanged(rooms) {
-    for (const r of rooms) if (this.autoDesign && !r.manual) this.replaceRoomDevices(r);
+    for (const r of rooms) this.autoRedesign(r);
     this.store.emit('change');
   }
 
-  replaceRoomDevices(room) {
-    this.project.devices = this.project.devices.filter((d) => d.roomId !== room.id).concat(designRoom(room, this.project.rules));
-    room.manual = false;
+  /** Auto design: re-design the systems in this room that have not been edited by hand. */
+  autoRedesign(room) {
+    if (!this.autoDesign) return;
+    const systems = SYSTEMS.filter((sys) => !isManual(room, sys));
+    if (systems.length) this.replaceRoomDevices(room, systems);
+  }
+
+  /** Replace a room's devices for the given systems (other systems are kept and avoided). */
+  replaceRoomDevices(room, systems = SYSTEMS) {
+    const keep = this.project.devices.filter((d) => d.roomId !== room.id || !systems.includes(systemOf(d)));
+    const existing = keep.filter((d) => d.roomId === room.id);
+    this.project.devices = keep.concat(designRoom(room, this.project.rules, systems, existing));
+    for (const sys of systems) setManual(room, sys, false);
   }
 
   /** Update properties of one or more rooms (from the inspector). */
@@ -706,7 +787,7 @@ class Designer {
       if (!ids.includes(r.id)) continue;
       Object.assign(r, patch);
       if (patch.type) this.lastRoomType = patch.type;
-      if (this.autoDesign && !r.manual && affectsDesign(patch)) this.replaceRoomDevices(r);
+      if (affectsDesign(patch)) this.autoRedesign(r);
     }
     this.store.emit('change');
   }
@@ -716,12 +797,18 @@ class Designer {
     this.updateRooms(ids, typeDefaults(type));
   }
 
+  markDevicesManual(devs) {
+    for (const d of devs) { const r = this.project.rooms.find((x) => x.id === d.roomId); if (r) setManual(r, systemOf(d)); }
+  }
+
   updateDevices(ids, patch) {
     this.store.checkpoint();
-    for (const d of this.project.devices) if (ids.includes(d.id)) {
+    const devs = this.project.devices.filter((d) => ids.includes(d.id));
+    for (const d of devs) {
       Object.assign(d, patch);
-      const r = this.project.rooms.find((x) => x.id === d.roomId); if (r) r.manual = true;
+      if (patch.level === 'room') delete d.level;
     }
+    this.markDevicesManual(devs);
     this.store.emit('change');
   }
 
@@ -732,7 +819,7 @@ class Designer {
       const r = this.project.rooms.find((x) => x.id === d.roomId);
       Object.assign(d, { model, kind: model, tap: this.project.rules.speakers[model].taps[0] });
       if (model === 'horn') { d.mount = 'wall'; d.aim = r ? aimAtCentre(d, r) : 0; } else { delete d.mount; delete d.aim; }
-      if (r) r.manual = true;
+      if (r) setManual(r, 'detection');
     }
     this.store.emit('change');
   }
@@ -740,13 +827,18 @@ class Designer {
   placeDevice(w, e) {
     const room = this.roomAt(w);
     if (!room) { toast('Devices must be placed inside a room.', 'warn'); return; }
+    const inVoid = this.placeVoid;
+    if (inVoid && !(room.voidDepth > 0)) { toast(`${room.name} has no ceiling void – set its void depth first.`, 'warn'); return; }
     const p = this.snap(w, e);
     const kind = this.tool.slice(4);
-    const base = { id: uid('d'), x: p.x, y: p.y, roomId: room.id };
+    const base = { id: uid('d'), x: p.x, y: p.y, roomId: room.id, ...(inVoid ? { level: 'void' } : {}) };
     let dev;
-    if (kind === 'sprinkler') dev = { ...base, sys: 'sprinkler', kind: 'pendent', k: (this.project.rules.hazards[room.hazard] || {}).kFactor || 80 };
-    else if (kind === 'smoke' || kind === 'heat') dev = { ...base, sys: 'detector', kind };
+    if (kind === 'sprinkler') {
+      const { hz } = sprinklerRuleFor(room, this.project.rules, inVoid ? 'void' : 'room');
+      dev = { ...base, sys: 'sprinkler', kind: 'pendent', k: hz?.kFactor || 80, ...(inVoid ? { qr: true } : {}) };
+    } else if (kind === 'smoke' || kind === 'heat') dev = { ...base, sys: 'detector', kind };
     else {
+      if (inVoid) { toast('Speakers go below the ceiling.', 'warn'); return; }
       const existing = this.project.devices.find((d) => d.roomId === room.id && d.sys === 'speaker');
       const model = existing?.model || 'ceiling';
       dev = { ...base, sys: 'speaker', kind: model, model, tap: existing?.tap || 1 };
@@ -754,7 +846,7 @@ class Designer {
     }
     this.store.checkpoint();
     this.project.devices.push(dev);
-    room.manual = true;
+    setManual(room, systemOf(dev));
     this.selDevices = new Set([dev.id]);
     this.selRooms.clear();
     this.store.emit('change');
@@ -764,7 +856,7 @@ class Designer {
     if (!this.selRooms.size && !this.selDevices.size) return;
     this.store.checkpoint();
     const p = this.project;
-    for (const d of p.devices) if (this.selDevices.has(d.id)) { const r = p.rooms.find((x) => x.id === d.roomId); if (r) r.manual = true; }
+    this.markDevicesManual(p.devices.filter((d) => this.selDevices.has(d.id)));
     p.devices = p.devices.filter((d) => !this.selDevices.has(d.id) && !this.selRooms.has(d.roomId));
     p.rooms = p.rooms.filter((r) => !this.selRooms.has(r.id));
     this.selRooms.clear(); this.selDevices.clear();
@@ -775,7 +867,9 @@ class Designer {
     this.store.checkpoint();
     const p = this.project;
     if (this.selDevices.size) {
-      for (const d of p.devices) if (this.selDevices.has(d.id)) { d.x += dx; d.y += dy; const r = p.rooms.find((x) => x.id === d.roomId); if (r) r.manual = true; }
+      const devs = p.devices.filter((d) => this.selDevices.has(d.id));
+      for (const d of devs) { d.x += dx; d.y += dy; }
+      this.markDevicesManual(devs);
     } else {
       for (const r of p.rooms) if (this.selRooms.has(r.id)) {
         r.points = r.points.map((q) => ({ x: q.x + dx, y: q.y + dy }));
@@ -785,15 +879,18 @@ class Designer {
     this.store.emit('change');
   }
 
+  /** Design the active system in every room. */
   async designAll() {
     const p = this.project;
+    const sys = this.system;
+    const name = SYSTEM_INFO[sys].label.toLowerCase();
     if (!p.rooms.length) { toast('Draw or trace at least one room first.', 'warn'); return; }
     let overwrite = true;
-    const manual = p.rooms.filter((r) => r.manual);
+    const manual = p.rooms.filter((r) => isManual(r, sys));
     if (manual.length) {
       const r = await ask({
-        title: 'Design all rooms',
-        message: `${manual.length} room(s) have manually edited devices.`,
+        title: `Design ${name}`,
+        message: `${manual.length} room(s) have manually edited ${name}.`,
         fields: [{ key: 'mode', label: 'Manually edited rooms', type: 'select', value: 'keep', options: [['keep', 'Keep my edits'], ['overwrite', 'Re-design them too']] }],
         okLabel: 'Design',
       });
@@ -801,29 +898,32 @@ class Designer {
       overwrite = r.mode === 'overwrite';
     }
     this.store.checkpoint();
-    for (const r of p.rooms) if (overwrite || !r.manual) this.replaceRoomDevices(r);
+    for (const r of p.rooms) if (overwrite || !isManual(r, sys)) this.replaceRoomDevices(r, [sys]);
     this.store.emit('change');
-    const n = (s) => p.devices.filter((d) => d.sys === s).length;
-    toast(`Designed ${p.rooms.length} room(s): ${n('sprinkler')} sprinklers, ${n('detector')} detectors, ${n('speaker')} speakers.`, 'ok');
+    const n = (s, lvl) => p.devices.filter((d) => d.sys === s && (!lvl || levelOf(d) === lvl)).length;
+    const v = (s) => (n(s, 'void') ? ` (${n(s, 'void')} in ceiling voids)` : '');
+    toast(sys === 'sprinkler'
+      ? `Designed ${p.rooms.length} room(s): ${n('sprinkler')} sprinklers${v('sprinkler')}.`
+      : `Designed ${p.rooms.length} room(s): ${n('detector')} detectors${v('detector')}, ${n('speaker')} speakers.`, 'ok');
   }
 
-  designRooms(ids) {
+  designRooms(ids, systems = [this.system]) {
     this.store.checkpoint();
-    for (const r of this.project.rooms) if (ids.includes(r.id)) this.replaceRoomDevices(r);
+    for (const r of this.project.rooms) if (ids.includes(r.id)) this.replaceRoomDevices(r, systems);
     this.store.emit('change');
   }
 
-  clearRoomDevices(ids) {
+  clearRoomDevices(ids, systems = [this.system]) {
     this.store.checkpoint();
-    this.project.devices = this.project.devices.filter((d) => !ids.includes(d.roomId));
-    for (const r of this.project.rooms) if (ids.includes(r.id)) r.manual = true;
+    this.project.devices = this.project.devices.filter((d) => !ids.includes(d.roomId) || !systems.includes(systemOf(d)));
+    for (const r of this.project.rooms) if (ids.includes(r.id)) for (const sys of systems) setManual(r, sys);
     this.store.emit('change');
   }
 
-  /** Re-design all rooms that have no manual edits (after rules change / auto toggled on). */
+  /** Re-design every system that has no manual edits (after rules change / auto toggled on). */
   redesignAuto() {
     this.store.checkpoint();
-    for (const r of this.project.rooms) if (!r.manual) this.replaceRoomDevices(r);
+    for (const r of this.project.rooms) this.autoRedesign(r);
     this.store.emit('change');
   }
 
@@ -877,7 +977,7 @@ class Designer {
     for (const d of p.devices) { d.x *= f; d.y *= f; }
     if (p.background) Object.assign(p.background, { pxPerM: p.background.pxPerM / f, ...bgPatch });
     this.view.zoom /= f;
-    for (const r of p.rooms) if (this.autoDesign && !r.manual) this.replaceRoomDevices(r);
+    for (const r of p.rooms) this.autoRedesign(r);
     this.store.emit('change');
   }
 
@@ -930,20 +1030,20 @@ class Designer {
         case 'fit': this.zoomToFit(); break;
         case 'exportPng': {
           if (!p.rooms.length && !p.background) { toast('Nothing to export yet.', 'warn'); return; }
-          const r = await exportPng(p, this.layers, this.validation);
+          const r = await exportPng(p, this.effectiveLayers(), this.validation, this.system);
           if (r) toast('Plan image exported.', 'ok');
           break;
         }
         case 'exportCsv': {
-          if (!p.devices.length) { toast('No devices to export – run Design first.', 'warn'); return; }
-          const r = await exportCsv(p);
+          if (!p.devices.some((d) => systemOf(d) === this.system)) { toast('No devices in this system to export – run Design first.', 'warn'); return; }
+          const r = await exportCsv(p, this.system);
           if (r) toast('Device schedule exported.', 'ok');
           break;
         }
         case 'report':
           if (!p.rooms.length) { toast('Draw some rooms and design them first.', 'warn'); return; }
           this.validateNow();
-          await openReport(p, this.validation, this.layers);
+          await openReport(p, this.validation, this.effectiveLayers(), this.system);
           break;
       }
     } catch (err) {
@@ -956,7 +1056,7 @@ class Designer {
     const data = JSON.parse(text);
     if (data.app !== 'fire-hydraulic-toolkit') throw new Error('Not a Fire & Hydraulic Toolkit project file.');
     this.store.load(data, target);
-    toast(this.store.rulesUpgraded ? `Opened ${name}. Its design rules were updated to AS 2118.1:2017 / AS 1670.1:2018 – press Design all to re-check the layout.` : `Opened ${name}`, this.store.rulesUpgraded ? 'warn' : 'ok', this.store.rulesUpgraded ? 9000 : 3200);
+    toast(this.store.rulesUpgraded ? `Opened ${name}. Its design rules were updated to AS 2118.1:2017 / AS 1670.1:2018 / AS 1670.4:2018 – press Design sprinklers and Design detection to re-check the layouts.` : `Opened ${name}`, this.store.rulesUpgraded ? 'warn' : 'ok', this.store.rulesUpgraded ? 9000 : 3200);
   }
 
   loadSample() {
@@ -971,13 +1071,16 @@ class Designer {
   }
 }
 
+/** Roof and ceiling-void defaults for a new room. */
+export const ROOM_SHAPE_DEFAULTS = { ...VOID_DEFAULTS, roofType: 'flat', roofSlope: 0, ridgeDir: 'x', roofHigh: 'min', slopeAt: 'ceiling' };
+
 function aimAtCentre(d, room) {
   const c = polygonCentroid(room.points);
   return Math.atan2(c.y - d.y, c.x - d.x);
 }
 
 function affectsDesign(patch) {
-  return ['type', 'hazard', 'detector', 'ambient', 'sleeping', 'ewis', 'sprinklers', 'ceilingHeight', 'points', 'reducedCoverage', 'process', 'sanitary'].some((k) => k in patch);
+  return Object.keys(patch).some((k) => ['type', 'hazard', 'detector', 'ambient', 'sleeping', 'ewis', 'sprinklers', 'ceilingHeight', 'points', 'reducedCoverage', 'process', 'sanitary'].includes(k) || k.startsWith('void') || k.startsWith('roof') || k === 'ridgeDir' || k === 'slopeAt');
 }
 
 let designer;

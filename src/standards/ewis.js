@@ -1,37 +1,63 @@
-// Emergency warning loudspeaker design.
-// Sound level criteria are from AS 1670.1:2018 Cl 3.22.3 (audibility of signals):
-//   • minimum SPL ≥ 75 dB(A) and ≥ 10 dB above the typical ambient SPL, throughout each acoustically separate space
-//   • maximum SPL ≤ 105 dB(A)
-//   • difference between minimum and maximum SPL within a space ≤ 15 dB
-//   • visual alarm devices where the background noise is above 85 dB(A) (Cl 3.22.4(b)(i))
-// Layout guidance from Cl 3.22.3 Note / 3.22.5: ~120° loudspeakers on a grid of twice the ceiling
-// height, with loudspeakers near walls at a distance equal to the ceiling height. Intelligibility
-// (CIS ≥ 0.7 / STI ≥ 0.5, Cl 3.22.5) need not be measured where speakers are no further apart than
-// twice their mounting height and the other conditions of Cl 3.22.5 are met.
-// AS 1670.4 (EWIS) has not been checked against these values – confirm any additional EWIS requirements.
+// Emergency warning (EWIS) loudspeaker design – AS 1670.4:2018 (sound systems and intercom systems for
+// emergency purposes). The same audibility values appear in AS 1670.1:2018 Cl 3.22.
+//   Cl 4.7(b)  minimum SPL ≥ 75 dB(A) and ≥ 10 dB above the ambient SPL; maximum ≤ 105 dB(A)
+//   Cl 4.7(c)  difference between minimum and maximum SPL within the emergency zone ≤ 15 dB
+//   Cl 4.6(b)  visual alarm devices where background noise is above 85 dB(A) (or hearing protection is worn)
+//   Cl 4.9     intelligibility CIS ≥ 0.7 (STI ≥ 0.5) where ambient ≤ 85 dB(A) and T60 < 1.5 s; need not be
+//              measured where (amongst other conditions) loudspeakers are no further apart than twice their
+//              mounting height. Note 3: ~120° loudspeakers on a grid of twice the ceiling height, near walls
+//              at a distance equal to the ceiling height.
+//   Cl 2.5(a)  one transmission path fault may affect no more than one level and 2000 m² of emergency warning
+//   Cl 5.3.3   at least one WIP per emergency zone and per storey, within 4 m of a designated exit
+//   Cl 4.2.1   Note 1 – at least one amplifier per emergency zone, or a backup amplifier (recommended)
 //
 // The coverage model is a direct-field, inverse-square estimate with an off-axis roll-off. It ignores
 // reverberant gain, so it is normally conservative for SPL.
 
-export const STANDARD = 'AS 1670.1:2018 Cl 3.22';
+export const STANDARD = 'AS 1670.4:2018';
 
 export const EWIS_RULES = {
-  minSpl: 75,              // Cl 3.22.3(a)
-  minSplSleeping: 75,      // Cl 3.22.3(a) applies everywhere; kept separate so it can be raised if required
-  aboveAmbient: 10,        // Cl 3.22.3(a)
-  maxSpl: 105,             // Cl 3.22.3(a)
-  maxSpread: 15,           // Cl 3.22.3(c)
-  vadAbove: 85,            // Cl 3.22.4(b)(i) – visual alarm devices above this background noise
-  spacingFactor: 2,        // Cl 3.22.5(c) – speakers not further apart than 2 × mounting height
+  minSpl: 75,              // AS 1670.4 Cl 4.7(b)
+  minSplSleeping: 75,      // Cl 4.7(b) applies everywhere; kept separate so it can be raised if required
+  aboveAmbient: 10,        // Cl 4.7(b)
+  maxSpl: 105,             // Cl 4.7(b)
+  maxSpread: 15,           // Cl 4.7(c)
+  vadAbove: 85,            // Cl 4.6(b)(i) – visual alarm devices above this background noise
+  spacingFactor: 2,        // Cl 4.9(c) – speakers not further apart than 2 × mounting height
+  maxCircuitArea: 2000,    // Cl 2.5(a) – one transmission path fault: ≤ one level and ≤ 2000 m²
   earHeight: 1.5,          // standing listener, m
   earHeightSleeping: 0.6,  // bed head, m
-  amplifierSpare: 0.25,    // spare amplifier capacity allowance (25 %) – design practice, not from AS 1670.1
+  amplifierSpare: 0.25,    // spare amplifier capacity (25 %) – design practice; AS 1670.4 only requires the rated load not be exceeded
 };
 
-export const SPEAKERS = {
-  ceiling: { label: 'Ceiling speaker', short: 'SP', sensitivity: 90, dispersion: 120, taps: [0.5, 1, 2, 3, 6] },
-  horn:    { label: 'Horn speaker',    short: 'HN', sensitivity: 105, dispersion: 60, taps: [1, 2, 4, 8, 15] },
+/**
+ * Speaker catalogue. The selected ceiling speaker and horn are copied into the project rules
+ * (rules.speakers.ceiling / rules.speakers.horn) and can be edited there.
+ * sensitivity = SPL at 1 W / 1 m, dB; maxPower = highest tap, W; dispersion = coverage angle, °.
+ */
+export const SPEAKER_CATALOGUE = {
+  'ceiling-4w': { type: 'ceiling', label: '4 W ceiling speaker', sensitivity: 89, maxPower: 4, taps: [0.5, 1, 2, 4], dispersion: 120 },
+  'ceiling-6w': { type: 'ceiling', label: '6 W ceiling speaker', sensitivity: 90, maxPower: 6, taps: [0.5, 1, 2, 3, 6], dispersion: 120 },
+  'ceiling-10w': { type: 'ceiling', label: '10 W ceiling speaker (high output)', sensitivity: 92, maxPower: 10, taps: [1, 2.5, 5, 10], dispersion: 110 },
+  'pendant-6w': { type: 'ceiling', label: '6 W pendant speaker (high ceilings)', sensitivity: 92, maxPower: 6, taps: [0.75, 1.5, 3, 6], dispersion: 140 },
+  'horn-15w': { type: 'horn', label: '15 W horn speaker', sensitivity: 105, maxPower: 15, taps: [1, 2, 4, 8, 15], dispersion: 60 },
+  'horn-30w': { type: 'horn', label: '30 W horn speaker', sensitivity: 108, maxPower: 30, taps: [3.75, 7.5, 15, 30], dispersion: 60 },
 };
+export const DEFAULT_CEILING_SPEAKER = 'ceiling-4w';
+export const DEFAULT_HORN = 'horn-15w';
+
+const fromCatalogue = (id) => ({ ...SPEAKER_CATALOGUE[id], catalogue: id, short: SPEAKER_CATALOGUE[id].type === 'horn' ? 'HN' : 'SP' });
+
+export const SPEAKERS = {
+  ceiling: fromCatalogue(DEFAULT_CEILING_SPEAKER),
+  horn: fromCatalogue(DEFAULT_HORN),
+};
+
+/** SPL of a speaker at a distance on axis: sensitivity + 10·log10(W) − 20·log10(d). */
+export const splAtDistance = (spk, watts, d) => spk.sensitivity + 10 * Math.log10(watts) - 20 * Math.log10(Math.max(d, 1));
+
+/** Speaker spec copied from the catalogue (for the project rules). */
+export const speakerSpec = (id) => fromCatalogue(id);
 
 /** Off-axis attenuation (dB) – 6 dB at the edge of the rated dispersion angle, quadratic, capped. */
 export function offAxisLoss(angleDeg, dispersionDeg) {
