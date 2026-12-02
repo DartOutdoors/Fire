@@ -37,6 +37,9 @@ export function normaliseProject(p) {
     ewis: { ...r.ewis, ...(pr.ewis || {}) },
   } : r;
   out.rulesUpgraded = !current && !!p.rules;
+  // Office standard for Light Hazard (4.5 m / 2.25 m) replaces the earlier 4.8 m / 2.4 m default
+  const lh = out.rules.hazards.LH;
+  if (lh && lh.maxSpacing === 4.8 && lh.maxWall === 2.4) Object.assign(lh, { maxSpacing: 4.5, maxWall: 2.25, stdMaxSpacing: 4.8, stdMaxWall: 2.4 });
   out.rooms = (p.rooms || []).map((rm) => {
     const room = { sprinklers: true, ewis: true, detector: 'smoke', ceilingHeight: 2.7, ambient: 50, sleeping: false, hazard: 'LH', ...VOID_DEFAULTS, roofType: 'flat', roofSlope: 0, ridgeDir: 'x', roofHigh: 'min', slopeAt: 'ceiling', ...rm };
     if (!room.acoustic) room.acoustic = ROOM_TYPES[room.type]?.acoustic || 'medium';

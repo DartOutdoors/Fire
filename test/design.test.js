@@ -15,9 +15,21 @@ const errors = (v) => v.issues.filter((i) => i.level === 'error');
 const dist = (a, b) => Math.hypot(a.x - b.x, a.y - b.y);
 
 // ------------------------------------------------------------ AS 2118.1:2017 values
-test('AS 2118.1 Light Hazard: 6 heads @ 70 kPa, 21 m², 4.8 m, 2.4 m to wall (Cl 9.2, 9.4.2, 9.4.4)', () => {
+test('Light Hazard: 6 heads @ 70 kPa, 21 m² (Cl 9.2, 9.4.2); office standard 4.5 m / 2.25 m within the 4.8 / 2.4 m of Cl 9.4.4', () => {
   const lh = rules.hazards.LH;
-  assert.deepEqual([lh.heads, lh.minPressure, lh.maxArea, lh.maxSpacing, lh.maxWall, lh.kFactor, lh.duration], [6, 70, 21, 4.8, 2.4, 80, 30]);
+  assert.deepEqual([lh.heads, lh.minPressure, lh.maxArea, lh.maxSpacing, lh.maxWall, lh.kFactor, lh.duration], [6, 70, 21, 4.5, 2.25, 80, 30]);
+  assert.deepEqual([lh.stdMaxSpacing, lh.stdMaxWall], [4.8, 2.4]);
+  assert.ok(lh.maxSpacing <= lh.stdMaxSpacing && lh.maxWall === lh.maxSpacing / 2);
+});
+
+test('LH layouts keep to 4.5 m between sprinklers and 2.25 m to walls', () => {
+  for (const [w, h] of [[10, 8], [30, 20], [9.2, 4.6], [13.6, 6.9]]) {
+    const spr = designRoom(room(rect(w, h)), rules).filter((d) => d.sys === 'sprinkler');
+    const xs = [...new Set(spr.map((d) => +d.x.toFixed(3)))].sort((a, b) => a - b);
+    const ys = [...new Set(spr.map((d) => +d.y.toFixed(3)))].sort((a, b) => a - b);
+    for (const c of [xs, ys]) for (let i = 1; i < c.length; i++) assert.ok(c[i] - c[i - 1] <= 4.5 + 1e-9);
+    assert.ok(xs[0] <= 2.25 + 1e-9 && w - xs[xs.length - 1] <= 2.25 + 1e-9 && ys[0] <= 2.25 + 1e-9 && h - ys[ys.length - 1] <= 2.25 + 1e-9, `${w}x${h}`);
+  }
 });
 
 test('AS 2118.1 LH reduced coverage: 12 m², 4.2 m, 2.1 m (Cl 9.4.3)', () => {
@@ -305,7 +317,7 @@ test('AS 2118.1 Cl 5.5.3(c): gable steeper than 1 in 3 puts a sprinkler row on t
   const r = room(rect(16, 12), { roofType: 'gable', roofSlope: 25, ridgeDir: 'x' }); // ridge along x at y = 6
   const devs = designRoom(r, rules);
   const spr = at(devs, 'sprinkler', 'room');
-  assert.ok(spr.filter((d) => Math.abs(d.y - 6) <= 0.75 * Math.cos((25 * Math.PI) / 180)).length >= Math.ceil(16 / 4.8));
+  assert.ok(spr.filter((d) => Math.abs(d.y - 6) <= 0.75 * Math.cos((25 * Math.PI) / 180)).length >= Math.ceil(16 / 4.5));
   assert.deepEqual(errors(validateRoom(r, devs, rules)), []);
   // moving the ridge row away is flagged
   const moved = devs.map((d) => (d.sys === 'sprinkler' && Math.abs(d.y - 6) < 0.5 ? { ...d, y: d.y + 1.2 } : d));
@@ -360,7 +372,7 @@ test('irregular room: compliant, no sprinkler tucked into a corner, no redundant
   const r = room(FITOUT);
   const spr = designRoom(r, rules).filter((d) => d.sys === 'sprinkler');
   assert.deepEqual(errors(validateRoom(r, spr, rules)).filter((i) => i.sys === 'sprinkler'), []);
-  assert.ok(spr.length <= Math.ceil(194.4 / 21) + 2, `got ${spr.length}`);
+  assert.ok(spr.length <= 16, `got ${spr.length}`); // 4.5 m office standard: the 9.2 m deep office/breakout band needs 3 rows
   // no sprinkler tucked into an inside corner of the room (within 1 m of a corner whose walls enclose it)
   const n = FITOUT.length;
   const signedArea = FITOUT.reduce((a, p, i) => a + p.x * FITOUT[(i + 1) % n].y - FITOUT[(i + 1) % n].x * p.y, 0);
@@ -378,13 +390,13 @@ test('irregular room: compliant, no sprinkler tucked into a corner, no redundant
   }
 });
 
-test('AS 2118.1 wall distance is checked as ≤ 2.4 m (not the 3.2 m corner radius)', () => {
-  const r = room(rect(4.2, 9.6));
-  const ok2 = [{ x: 2.1, y: 2.4 }, { x: 2.1, y: 7.2 }].map((p, i) => ({ ...p, id: 's' + i, sys: 'sprinkler', roomId: 'r1' }));
+test('wall distance is checked as ≤ 2.25 m (LH office standard), not a corner radius', () => {
+  const r = room(rect(4.2, 9.0));
+  const ok2 = [{ x: 2.1, y: 2.25 }, { x: 2.1, y: 6.75 }].map((p, i) => ({ ...p, id: 's' + i, sys: 'sprinkler', roomId: 'r1' }));
   assert.deepEqual(errors(validateRoom(r, ok2, rules)).filter((i) => i.sys === 'sprinkler'), []);
-  // move the lower sprinkler 0.2 m away from the bottom wall: wall now 2.6 m away – must fail
-  const bad = [ok2[0], { ...ok2[1], y: 7.0 }];
-  assert.ok(errors(validateRoom(r, bad, rules)).some((i) => /more than 2.4 m from a sprinkler/.test(i.msg)));
+  // move the lower sprinkler 0.2 m away from the bottom wall: wall now 2.45 m away – must fail
+  const bad = [ok2[0], { ...ok2[1], y: 6.55 }];
+  assert.ok(errors(validateRoom(r, bad, rules)).some((i) => /more than 2.25 m from a sprinkler/.test(i.msg)));
 });
 
 test('area per sprinkler uses lines midway between sprinklers (Figure 14.2)', () => {

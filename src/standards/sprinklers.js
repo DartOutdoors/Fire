@@ -27,9 +27,11 @@ export const STANDARD = 'AS 2118.1:2017';
 export const HAZARDS = {
   LH: {
     label: 'Light Hazard (LH)', method: 'heads', heads: 6, minPressure: 70, kFactor: 80,
-    maxArea: 21, maxSpacing: 4.8, maxWall: 2.4, minSpacing: 2.0, minWall: 0.1, duration: 30,
+    // Office design standard: 4.5 m between sprinklers, half that (2.25 m) to walls – tighter than the
+    // AS 2118.1 Cl 9.4.4(b) limits of 4.8 m / 2.4 m, which are kept for reference.
+    maxArea: 21, maxSpacing: 4.5, maxWall: 2.25, stdMaxSpacing: 4.8, stdMaxWall: 2.4, minSpacing: 2.0, minWall: 0.1, duration: 30,
     basis: '6 most unfavourable sprinklers at ≥ 70 kPa (Cl 9.2(a))',
-    note: 'Cl 9.4.4(b) gives 4.8 m maximum spacing; Figure 5.1 still shows 4.6 m. The clause has been used.',
+    note: 'Spacing set to the office standard of 4.5 m (2.25 m to walls); AS 2118.1 Cl 9.4.4(b) allows up to 4.8 m (2.4 m).',
   },
   OH1: { slopedHeads: 8, label: 'Ordinary Hazard 1 (OH1)', method: 'heads', heads: 6, flowPerHead: 60, kFactor: 80, maxArea: 12, maxSpacing: 4.2, maxWall: 2.1, minSpacing: 2.0, minWall: 0.1, duration: 60, basis: '6 sprinklers at ≥ 60 L/min each (Cl 10.2.1, Table 10.2.2)' },
   OH2: { slopedHeads: 15, label: 'Ordinary Hazard 2 (OH2)', method: 'heads', heads: 12, flowPerHead: 60, kFactor: 80, maxArea: 12, maxSpacing: 4.2, maxWall: 2.1, minSpacing: 2.0, minWall: 0.1, duration: 60, basis: '12 sprinklers at ≥ 60 L/min each (Cl 10.2.1, Table 10.2.2)' },

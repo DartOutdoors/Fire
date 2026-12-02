@@ -510,6 +510,7 @@ export class Panels {
     wrap.append(h('h4', {}, 'Hazard classes'),
       h('p', { class: 'muted small' }, 'LH: 6 heads at ≥ 70 kPa (Cl 9.2). OH: 6 / 12 / 18 / 30 heads at ≥ 60 L/min (Table 10.2.2), or 8 / 15 / 24 / 36 under roofs sloping more than 6° (Table 10.2.3). HHP: density over design area by process (Table 11.3.4.3), 12 m²/head up to 10 mm/min, 9 m² above (Table 11.4.2), ≥ 50 kPa (Cl 14.13). Storage volume = flow × duration × 1.2.'),
       h('div', { class: 'scroll-x' }, hzTable),
+      h('p', { class: 'muted small' }, `Light Hazard uses the office standard of ${p.rules.hazards.LH.maxSpacing} m between sprinklers and ${p.rules.hazards.LH.maxWall} m to walls (AS 2118.1 Cl 9.4.4(b) allows ${p.rules.hazards.LH.stdMaxSpacing ?? 4.8} m / ${p.rules.hazards.LH.stdMaxWall ?? 2.4} m).`),
       h('div', { class: 'grid3' },
         this.field('LH reduced m²/head', this.num('lhr-area', red.maxArea, (v) => ruleChange((r) => { r.lhReduced.maxArea = v; }), { step: 0.5 })),
         this.field('spacing m', this.num('lhr-sp', red.maxSpacing, (v) => ruleChange((r) => { r.lhReduced.maxSpacing = v; }), { step: 0.1 })),

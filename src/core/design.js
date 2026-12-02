@@ -261,7 +261,7 @@ export function radiusCovers(R) {
  * adding one placed as far from the walls as the rules allow – never tucked into a corner), then remove
  * any device that is not needed. opts: { covers, maxArea, minSpacing, minWall }.
  */
-export function refineLayout(poly, pts, { covers, maxArea = null, minSpacing = 0, minWall = 0.3 }) {
+export function refineLayout(poly, pts, { covers, maxArea = null, minSpacing = 0, minWall = 0.3, maxSpacing = Infinity }) {
   const samples = [...polygonSamples(poly), ...samplePolygon(poly, 3000).samples];
   const heads = pts.map((p) => ({ x: p.x, y: p.y }));
   const reach = covers.reach;
@@ -292,8 +292,11 @@ export function refineLayout(poly, pts, { covers, maxArea = null, minSpacing = 0
         const inNew = new Set(nl);
         if (own.some((i) => count[i] === 1 && !inNew.has(i))) continue; // would open a gap elsewhere
         const gain = nl.filter((i) => !count[i]).length;
+        if (!gain) continue;
         const score = gain * 1000 + Math.min(clear(c), 3) - Math.hypot(dx, dy);
-        if (!best || score > best.score) best = { score, j, c, nl };
+        if (best && score <= best.score) continue;
+        if (maxArea) { const trial = heads.slice(); trial[j] = c; if (!areaOk(trial)) continue; }
+        best = { score, j, c, nl };
       }
     });
     if (best) {
@@ -302,21 +305,89 @@ export function refineLayout(poly, pts, { covers, maxArea = null, minSpacing = 0
       for (const i of best.nl) count[i]++;
       continue;
     }
-    // b) add a device that covers the gap from as far out of the corner as allowed
-    let add = null;
-    for (let dx = -reach; dx <= reach + 1e-9; dx += 0.25) for (let dy = -reach; dy <= reach + 1e-9; dy += 0.25) {
-      const c = { x: seed.x + dx, y: seed.y + dy };
+    // b) add a device that covers the gap from as far out of the corner as allowed – never closer than the
+    //    minimum spacing to another device (falls back to the best position only if nothing else works)
+    let add = null, fallback = null;
+    // candidate positions: a fine grid around the gap, plus positions in line with existing devices
+    // (same column or row) so added devices sit on the existing ranges where possible
+    const near = heads.filter((h) => Math.abs(h.x - seed.x) <= reach + 6 && Math.abs(h.y - seed.y) <= reach + 6);
+    const xs = [], ys = [];
+    for (let d = -reach; d <= reach + 1e-9; d += 0.2) { xs.push(seed.x + d); ys.push(seed.y + d); }
+    const alignX = near.map((h) => h.x).filter((x) => Math.abs(x - seed.x) <= reach);
+    const alignY = near.map((h) => h.y).filter((y) => Math.abs(y - seed.y) <= reach);
+    const cands = [];
+    for (const x of [...xs, ...alignX]) for (const y of [...ys, ...alignY]) cands.push({ x, y });
+    for (const c of cands) {
       if (!covers(c, seed)) continue;
       const cl = clear(c);
       if (cl < minWall) continue;
       const nl = coverList(c);
       const gain = nl.filter((i) => !count[i]).length;
-      const score = gain * 1000 + Math.min(cl, 3) * 10 - (tooClose(c) ? 5000 : 0);
-      if (!add || score > add.score) add = { score, c, nl };
+      const nn = heads.length ? Math.min(...heads.map((h) => Math.hypot(h.x - c.x, h.y - c.y))) : 99;
+      const aligned = (alignX.some((x) => Math.abs(x - c.x) < 1e-6) ? 1 : 0) + (alignY.some((y) => Math.abs(y - c.y) < 1e-6) ? 1 : 0);
+      const score = gain * 1000 + aligned * 60 + Math.min(cl, 3) * 10 + Math.min(nn, 4);
+      const cand = { score, c, nl };
+      if (nn >= minSpacing - 1e-6) { if (!add || score > add.score) add = cand; }
+      else if (!fallback || score > fallback.score) fallback = cand;
     }
+    add = add || fallback;
     if (!add) { const c = nearest(seed, samples); add = { c, nl: coverList(c) }; }
     heads.push(add.c); lists.push(add.nl);
     for (const i of add.nl) count[i]++;
+  }
+
+  // b1) area per device: split any over-sized coverage area by adding a device in it
+  for (let guard = 0; maxArea && guard < 60; guard++) {
+    const areas = coverageAreas(poly, heads);
+    const j = areas.findIndex((a) => a > maxArea + 1e-6);
+    if (j < 0) break;
+    // the part of j's area furthest from j
+    let far = null, fd = -1;
+    for (let i = 0; i < samples.length; i++) {
+      const smp = samples[i];
+      let bi = 0, bd = Infinity;
+      heads.forEach((h, k) => { const d = (h.x - smp.x) ** 2 + (h.y - smp.y) ** 2; if (d < bd) { bd = d; bi = k; } });
+      if (bi === j && bd > fd && clear(smp) >= minWall) { fd = bd; far = smp; }
+    }
+    if (!far) break;
+    const c = { x: (heads[j].x + far.x) / 2 + (far.x - heads[j].x) / 4, y: (heads[j].y + far.y) / 2 + (far.y - heads[j].y) / 4 };
+    const nl = coverList(c);
+    heads.push(c); lists.push(nl);
+    for (const i of nl) count[i]++;
+  }
+
+  // b2) tidy: nudge devices apart from each other and away from walls while every point stays covered
+  //     and no device covers too much floor
+  const spreadScore = (h, j) => {
+    const nn = Math.min(4, ...heads.map((o, k) => (k === j ? 99 : Math.hypot(o.x - h.x, o.y - h.y))));
+    return Math.min(nn, minSpacing + 1) * 3 + Math.min(clear(h), 1.5);
+  };
+  for (let pass = 0; pass < 3; pass++) {
+    let moved = false;
+    for (let j = 0; j < heads.length; j++) {
+      const nnj = Math.min(99, ...heads.map((o, k) => (k === j ? 99 : Math.hypot(o.x - heads[j].x, o.y - heads[j].y))));
+      if (nnj >= minSpacing - 1e-6 && clear(heads[j]) >= 0.5) continue; // only fix devices that are too close
+      const base = spreadScore(heads[j], j);
+      let bestMove = null;
+      for (const [dx, dy] of offsets) {
+        if (Math.hypot(dx, dy) > 0.5) continue;
+        const c = { x: heads[j].x + dx, y: heads[j].y + dy };
+        if (clear(c) < minWall) continue;
+        const sc = spreadScore(c, j);
+        if (sc <= base + 0.05 || (bestMove && sc <= bestMove.sc)) continue;
+        const nl = coverList(c), inNew = new Set(nl);
+        if (lists[j].some((i) => count[i] === 1 && !inNew.has(i))) continue;
+        if (maxArea) { const trial = heads.slice(); trial[j] = c; if (!areaOk(trial)) continue; }
+        bestMove = { sc, c, nl };
+      }
+      if (bestMove) {
+        for (const i of lists[j]) count[i]--;
+        heads[j] = bestMove.c; lists[j] = bestMove.nl;
+        for (const i of bestMove.nl) count[i]++;
+        moved = true;
+      }
+    }
+    if (!moved) break;
   }
 
   // c) remove devices that are not needed – those nearest the walls first
@@ -326,10 +397,46 @@ export function refineLayout(poly, pts, { covers, maxArea = null, minSpacing = 0
     if (lists[j].some((i) => count[i] <= 1)) continue;
     const rest = heads.filter((_, k) => k !== j && !removed.has(k));
     if (!areaOk(rest)) continue;
+    // keep every device within the maximum spacing of its nearest neighbour
+    if (rest.length > 1 && rest.some((a) => Math.min(...rest.filter((b) => b !== a).map((b) => Math.hypot(a.x - b.x, a.y - b.y))) > maxSpacing + 1e-6)) continue;
     removed.add(j);
     for (const i of lists[j]) count[i]--;
   }
   return heads.filter((_, j) => !removed.has(j));
+}
+
+/**
+ * Best layout for a non-rectangular room: several regular grids aligned to the room (and the
+ * rectangle / cell layouts) are each sense-checked; the one needing the fewest devices wins, ties going
+ * to the one with the most room between devices.
+ */
+export function bestIrregularLayout(poly, rule, refineOpts) {
+  const bb = bbox(poly);
+  const g = chooseGrid(bb.w, bb.h, rule);
+  const cands = [roomLayout(poly, rule, null)];
+  for (const nx of [g.nx, g.nx + 1]) for (const ny of [g.ny, g.ny + 1]) {
+    const sx = bb.w / nx, sy = bb.h / ny;
+    if (rule.maxArea && sx * sy > rule.maxArea + EPS) continue;
+    const pts = [];
+    for (let j = 0; j < ny; j++) for (let i = 0; i < nx; i++) {
+      const p = { x: bb.minX + sx * (i + 0.5), y: bb.minY + sy * (j + 0.5) };
+      if (pointInPolygon(p, poly) && distToPolygonEdge(p, poly) >= 0.3) pts.push(p);
+    }
+    cands.push(pts);
+  }
+  const samples = polygonSamples(poly);
+  let best = null;
+  for (const c of cands) {
+    const pts = refineLayout(poly, c, refineOpts);
+    const nn = Math.min(...pts.map((a) => Math.min(99, ...pts.filter((b) => b !== a).map((b) => Math.hypot(a.x - b.x, a.y - b.y)))));
+    // rule breaches: uncovered points, over-sized areas, devices too far apart
+    let bad = samples.filter((smp) => !pts.some((p) => refineOpts.covers(p, smp))).length;
+    if (refineOpts.maxArea) bad += coverageAreas(poly, pts).filter((a) => a > refineOpts.maxArea + 1e-6).length * 100;
+    if (refineOpts.maxSpacing && pts.length > 1) bad += pts.filter((a) => Math.min(...pts.filter((b) => b !== a).map((b) => Math.hypot(a.x - b.x, a.y - b.y))) > refineOpts.maxSpacing + 1e-6).length * 100;
+    const key = [bad, pts.length, -nn];
+    if (!best || key[0] < best.key[0] || (key[0] === best.key[0] && (key[1] < best.key[1] || (key[1] === best.key[1] && key[2] < best.key[2] - 1e-6)))) best = { pts, key };
+  }
+  return best.pts;
 }
 
 /** Add points until every sample is within `radius` of a point (greedy set cover). */
@@ -389,11 +496,11 @@ export function designSprinklers(room, rules, level = 'room') {
     const maxV = Math.min(hz.maxSpacing, hz.maxArea / cellU, hz.maxMinor && cellU > hz.maxMinor ? hz.maxMinor : Infinity);
     const vs = evenRows(g.v0, g.v1, maxV, Math.min(hz.maxWall, maxV));
     pts = gridFromCentres(room.points, us, vs, g.dir, 0.12);
-  } else {
+    if (!isRectangle(room.points)) pts = refineLayout(room.points, pts, { covers: sprinklerCovers(hz), maxArea: hz.maxArea, minSpacing: hz.minSpacing, minWall: 0.5, maxSpacing: hz.maxSpacing });
+  } else if (isRectangle(room.points)) {
     pts = roomLayout(room.points, rule, null);
-  }
-  if (!isRectangle(room.points)) {
-    pts = refineLayout(room.points, pts, { covers: sprinklerCovers(hz), maxArea: hz.maxArea, minSpacing: hz.minSpacing, minWall: 0.5 });
+  } else {
+    pts = bestIrregularLayout(room.points, rule, { covers: sprinklerCovers(hz), maxArea: hz.maxArea, minSpacing: hz.minSpacing, minWall: 0.5, maxSpacing: hz.maxSpacing });
   }
   pts = insetFromWalls(pts, room.points, (hz.minWall ?? 0.1) + 0.05);
   return pts.map((p) => ({
@@ -451,11 +558,11 @@ export function designDetectors(room, rules, level = 'room') {
     pts = gridFromCentres(room.points, us, vs, g.dir, 0.12);
   } else {
     const grid = { maxSpacing: rule.maxSpacing, maxWall: rule.maxWall, maxRadius: rule.maxRadius || undefined };
-    pts = roomLayout(room.points, grid, null);
-    if (!isRectangle(room.points)) {
+    if (isRectangle(room.points)) pts = roomLayout(room.points, grid, null);
+    else {
       const covers = rule.maxRadius ? radiusCovers(rule.maxRadius)
         : Object.assign((h, p) => Math.abs(h.x - p.x) <= rule.maxSpacing / 2 + 1e-6 && Math.abs(h.y - p.y) <= rule.maxSpacing / 2 + 1e-6, { reach: rule.maxSpacing / Math.SQRT2 });
-      pts = refineLayout(room.points, pts, { covers, minWall: (rule.minWall ?? 0.3) + 0.2 });
+      pts = bestIrregularLayout(room.points, grid, { covers, minWall: (rule.minWall ?? 0.3) + 0.2, maxSpacing: rule.maxSpacing });
     }
   }
   pts = insetFromWalls(pts, room.points, minWall + 0.05);
@@ -492,7 +599,7 @@ export function splLevels(samples, spk, room, rules) {
  */
 export function polygonSamples(poly, n = 1500) {
   const pts = samplePolygon(poly, n).samples;
-  const inset = 0.03;
+  const inset = 0.002;
   for (let i = 0, j = poly.length - 1; i < poly.length; j = i++) {
     const a = poly[j], b = poly[i];
     const len = Math.hypot(b.x - a.x, b.y - a.y);
