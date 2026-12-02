@@ -127,17 +127,70 @@ test('Cl 3.22.3: ≥ 75 dB(A), ≥ ambient + 10, ≤ 105 dB(A), ≤ 15 dB variat
   }
 });
 
-test('Cl 3.22.5: ceiling speakers no more than 2 × mounting height apart', () => {
+test('speaker spacing: ≤ 8 m by default; ≤ 2 × mounting height when that option is on (AS 1670.4 Cl 4.9(c))', () => {
   const r = room(rect(30, 20));
+  const nnMax = (spk) => Math.max(...spk.map((a) => Math.min(...spk.filter((b) => b !== a).map((b) => dist(a, b)))));
   const spk = designRoom(r, rules).filter((d) => d.sys === 'speaker');
-  const nn = spk.map((a) => Math.min(...spk.filter((b) => b !== a).map((b) => dist(a, b))));
-  assert.ok(Math.max(...nn) <= 2 * 2.7 + 1e-9);
+  assert.ok(nnMax(spk) <= 8 + 1e-9);
+  const strict = { ...rules, ewis: { ...rules.ewis, limitTwiceHeight: true } };
+  const spk2 = designRoom(r, strict).filter((d) => d.sys === 'speaker');
+  assert.ok(nnMax(spk2) <= 2 * 2.7 + 1e-9 && spk2.length > spk.length);
 });
 
-test('bedroom speaker reaches 75 dB(A) at the bed head', () => {
-  const r = room(rect(3.5, 3.2), typeDefaults('bedroom'));
+test('speakers are not over-designed: 600 m² office ≈ 1 per 40–60 m² on the 4 W / 89 dB speaker', () => {
+  const r = room(rect(30, 20));
   const spk = designRoom(r, rules).filter((d) => d.sys === 'speaker');
-  assert.ok(splAt({ x: 0.2, y: 0.2 }, spk, 2.7, 0.6) >= 75);
+  assert.ok(spk.length >= 10 && spk.length <= 15, `got ${spk.length}`);
+  assert.ok(spk.every((d) => d.tap <= 4));
+});
+
+test('bedroom reaches 75 dB(A) everywhere (direct + reflected sound)', () => {
+  const r = room(rect(3.5, 3.2), typeDefaults('bedroom'));
+  const devs = designRoom(r, rules);
+  const v = validateRoom(r, devs, rules);
+  assert.equal(devs.filter((d) => d.sys === 'speaker').length, 1);
+  assert.ok(v.stats.splMin >= 75);
+});
+
+test('the selected speaker is used in the calculation (6 W / 90 dB vs 4 W / 89 dB)', () => {
+  const r = room(rect(12, 10));
+  const spk = designRoom(r, rules).filter((d) => d.sys === 'speaker');
+  const a = validateRoom(r, spk, rules).stats.splMin;
+  const louder = { ...rules, speakers: { ...rules.speakers, ceiling: { ...rules.speakers.ceiling, sensitivity: 95 } } };
+  const b = validateRoom(r, spk, louder).stats.splMin;
+  assert.ok(b - a > 5.5, `${a} → ${b}`);
+});
+
+test('small hard plant room gets one speaker, not a grid', () => {
+  const r = room(rect(4, 4), { ...typeDefaults('plant'), ceilingHeight: 3.5 });
+  assert.equal(designRoom(r, rules).filter((d) => d.sys === 'speaker').length, 1);
+});
+
+test('large reverberant space: horns within 20 m and a reverberation-time note (Cl 4.9)', () => {
+  const r = room(rect(30, 20), { ...typeDefaults('warehouse'), ceilingHeight: 8 });
+  const devs = designRoom(r, rules);
+  const spk = devs.filter((d) => d.sys === 'speaker');
+  assert.ok(spk.length >= 2);
+  const v = validateRoom(r, devs, rules);
+  assert.ok(v.issues.some((i) => /reverberation time/.test(i.msg)));
+});
+
+// ------------------------------------------------------------ sprinkler grid economy / wall distances
+test('sprinkler grid uses the fewest heads (retail 20 × 15 OH3 = 25 at 4.0 × 3.0 m, 2.0 m from walls)', () => {
+  const r = room(rect(20, 15), typeDefaults('retail'));
+  const spr = designRoom(r, rules).filter((d) => d.sys === 'sprinkler');
+  assert.equal(spr.length, 25);
+  assert.ok(Math.abs(Math.min(...spr.map((d) => d.x)) - 2.0) < 1e-6);
+});
+
+test('L-shaped room: regular layout, no bunched sprinklers', () => {
+  const L = [{ x: 0, y: 0 }, { x: 22, y: 0 }, { x: 22, y: 9 }, { x: 12, y: 9 }, { x: 12, y: 15 }, { x: 0, y: 15 }];
+  const r = room(L);
+  const spr = designRoom(r, rules).filter((d) => d.sys === 'sprinkler');
+  const nn = spr.map((a) => Math.min(...spr.filter((b) => b !== a).map((b) => dist(a, b))));
+  assert.ok(Math.min(...nn) >= 2.0, `closest pair ${Math.min(...nn)}`);
+  assert.ok(spr.length <= 16);
+  assert.deepEqual(errors(validateRoom(r, spr, rules)).filter((i) => i.sys === 'sprinkler'), []);
 });
 
 test('plant room at 80 dB(A): wall horns meet 90 dB(A) within the 105 dB(A) / 15 dB limits', () => {

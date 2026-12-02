@@ -69,3 +69,9 @@ export function isRectangle(pts) {
   const bb = bbox(pts);
   return Math.abs(polygonArea(pts) - bb.w * bb.h) < 1e-6 * Math.max(1, bb.w * bb.h);
 }
+
+export function polygonPerimeter(pts) {
+  let l = 0;
+  for (let i = 0, j = pts.length - 1; i < pts.length; j = i++) l += Math.hypot(pts[i].x - pts[j].x, pts[i].y - pts[j].y);
+  return l;
+}

@@ -8,7 +8,7 @@ import { isSloped, maxRise, ONE_IN_THREE } from '../../core/roof.js';
 import { ROOM_TYPES } from '../../standards/roomTypes.js';
 import { HAZARD_ORDER, effectiveHazard, PROCESS_OCCUPANCIES, DEFAULT_PROCESS, LH_REDUCED_COVERAGE_ROOMS, OH_SLOPE_ARRAYS_ABOVE } from '../../standards/sprinklers.js';
 import { voidSprinklerRequirement, voidDetectionRequirement } from '../../standards/concealed.js';
-import { SPEAKER_CATALOGUE, speakerSpec, splAtDistance } from '../../standards/ewis.js';
+import { SPEAKER_CATALOGUE, speakerSpec, splAtDistance, ACOUSTIC } from '../../standards/ewis.js';
 import { HAZARD_COLORS } from './render.js';
 
 const NCC_CLASSES = ['', '1a', '1b', '2', '3', '4', '5', '6', '7a', '7b', '8', '9a', '9b', '9c'];
@@ -204,7 +204,7 @@ export class Panels {
       if (sys === 'sprinkler') {
         if (one.sprinklers && st.areaPerHead) wrap.append(h('p', { class: 'small' }, `Area per sprinkler ${fmt(st.areaPerHead, 1)} m²${st.voidAreaPerHead ? ` · in the void ${fmt(st.voidAreaPerHead, 1)} m²` : ''}`));
       } else {
-        if (one.ewis && st.splTarget) wrap.append(h('p', { class: 'small' }, `SPL target ${st.splTarget} dB(A) · predicted ${fmt(st.splMin, 1)}–${fmt(st.splMax, 1)} dB(A)`));
+        if (one.ewis && st.splTarget) wrap.append(h('p', { class: 'small' }, `SPL target ${st.splTarget} dB(A) · predicted ${fmt(st.splMin, 1)}–${fmt(st.splMax, 1)} dB(A)${st.t60 ? ` · est. reverberation time ${fmt(st.t60, 1)} s` : ''}`));
         const spk = d.project.devices.filter((x) => x.roomId === one.id && x.sys === 'speaker');
         if (spk.length) wrap.append(h('p', { class: 'small' }, `Speakers: ${spk.length} × ${spk[0].model === 'horn' ? 'horn' : 'ceiling'} @ ${spk[0].tap} W`));
       }
@@ -328,7 +328,8 @@ export class Panels {
       h('p', { class: 'muted small' }, `Speaker: ${d.project.rules.speakers.ceiling.label} – ${speakerSpecText(d.project.rules.speakers.ceiling)}. Horn for noisy areas: ${d.project.rules.speakers.horn.label}. Change under Project & rules.`),
       h('div', { class: 'grid2' },
         this.field('Ambient noise', this.num('room-amb', same('ambient'), (v) => set({ ambient: v }), { step: 1, unit: 'dB(A)' })),
-        h('div', { class: 'field' }, h('span', {}, ' '), this.check('room-sleep', same('sleeping'), 'Sleeping area', (v) => set({ sleeping: v })))));
+        h('div', { class: 'field' }, h('span', {}, ' '), this.check('room-sleep', same('sleeping'), 'Sleeping area', (v) => set({ sleeping: v })))),
+      this.field('Room finishes (reflected sound)', this.select('room-acoustic', same('acoustic') ?? null, Object.entries(ACOUSTIC).map(([k, a]) => [k, a.label]), (v) => set({ acoustic: v }))));
     return wrap;
   }
 
@@ -533,14 +534,17 @@ export class Panels {
       this.check('omit-heat', p.rules.detection?.omitHeatWhenSprinklered, 'Omit heat detectors in sprinkler-protected rooms (Cl 4.1.1)', (v) => ruleChange((r) => { r.detection = { ...(r.detection || {}), omitHeatWhenSprinklered: v }; })));
 
     const ew = p.rules.ewis;
-    wrap.append(h('h4', {}, 'EWIS (AS 1670.4:2018)'), h('p', { class: 'muted small' }, '≥ 75 dB(A) and ≥ 10 dB above ambient, ≤ 105 dB(A), ≤ 15 dB variation (Cl 4.7); visual alarm devices above 85 dB(A) ambient (Cl 4.6); speakers ≤ 2 × mounting height apart (Cl 4.9); each speaker circuit ≤ one level and ≤ 2000 m² (Cl 2.5).'),
+    wrap.append(h('h4', {}, 'EWIS (AS 1670.4:2018)'), h('p', { class: 'muted small' }, '≥ 75 dB(A) and ≥ 10 dB above ambient, ≤ 105 dB(A), ≤ 15 dB variation (Cl 4.7); visual alarm devices above 85 dB(A) ambient (Cl 4.6); intelligibility CIS ≥ 0.7 – need not be measured where speakers are ≤ 2 × mounting height apart and T60 < 1.5 s (Cl 4.9); each speaker circuit ≤ one level and ≤ 2000 m² (Cl 2.5).'),
       h('div', { class: 'grid2' },
         this.field('Min SPL', this.num('ew-min', ew.minSpl, (v) => ruleChange((r) => { r.ewis.minSpl = v; }), { step: 1, unit: 'dB(A)' })),
         this.field('Sleeping areas', this.num('ew-sleep', ew.minSplSleeping, (v) => ruleChange((r) => { r.ewis.minSplSleeping = v; }), { step: 1, unit: 'dB(A)' })),
         this.field('Above ambient', this.num('ew-amb', ew.aboveAmbient, (v) => ruleChange((r) => { r.ewis.aboveAmbient = v; }), { step: 1, unit: 'dB' })),
         this.field('Max SPL', this.num('ew-max', ew.maxSpl, (v) => ruleChange((r) => { r.ewis.maxSpl = v; }), { step: 1, unit: 'dB(A)' })),
         this.field('Max variation', this.num('ew-spread', ew.maxSpread, (v) => ruleChange((r) => { r.ewis.maxSpread = v; }), { step: 1, unit: 'dB' })),
-        this.field('Spacing ≤', this.num('ew-sf', ew.spacingFactor, (v) => ruleChange((r) => { r.ewis.spacingFactor = v; }), { step: 0.25, unit: '× height' })),
+        this.field('Max speaker spacing', this.num('ew-maxs', ew.maxSpacing, (v) => ruleChange((r) => { r.ewis.maxSpacing = v; }), { step: 0.5, unit: 'm' })),
+        this.field('Horn coverage ≤', this.num('ew-throw', ew.hornThrow, (v) => ruleChange((r) => { r.ewis.hornThrow = v; }), { step: 1, unit: 'm' })),
+        this.field('Direct sound within', this.num('ew-direct', ew.directMargin, (v) => ruleChange((r) => { r.ewis.directMargin = v; }), { step: 1, unit: 'dB of target' })),
+        this.field('Reflected-sound margin', this.num('ew-revm', ew.reverbMargin, (v) => ruleChange((r) => { r.ewis.reverbMargin = v; }), { step: 1, unit: 'dB' })),
         this.field('Ear height', this.num('ew-ear', ew.earHeight, (v) => ruleChange((r) => { r.ewis.earHeight = v; }), { step: 0.1, unit: 'm' })),
         this.field('Amplifier spare', this.num('ew-spare', ew.amplifierSpare * 100, (v) => ruleChange((r) => { r.ewis.amplifierSpare = v / 100; }), { step: 5, unit: '%' }))));
     const pick = (slot) => {
@@ -554,6 +558,8 @@ export class Panels {
     };
     wrap.append(h('h4', {}, 'Speaker selection'), pick('ceiling'), pick('horn'),
       h('p', { class: 'muted small' }, 'Edit the values below for a specific product (from its data sheet). Changing them re-designs rooms that have not been edited by hand.'));
+    wrap.append(this.check('ew-2h', ew.limitTwiceHeight, `Limit spacing to ${ew.spacingFactor} × mounting height (no intelligibility measurement needed – Cl 4.9(c))`, (v) => ruleChange((r) => { r.ewis.limitTwiceHeight = v; })),
+      h('p', { class: 'muted small' }, 'Sound model: direct sound from each speaker plus reflected sound from the room size and finishes (less the margin above). Direct sound must reach the target less the “direct sound within” value everywhere, so reflections never carry the whole level.'));
     const sCols = [['sensitivity', 'dB @ 1 W / 1 m', 1], ['dispersion', 'Dispersion °', 5]];
     wrap.append(h('div', { class: 'scroll-x' }, h('table', { class: 'rules' },
       h('tr', {}, h('th', {}, 'Speaker'), ...sCols.map(([, l]) => h('th', {}, l)), h('th', {}, 'Taps W')),

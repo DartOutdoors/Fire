@@ -39,6 +39,7 @@ export function normaliseProject(p) {
   out.rulesUpgraded = !current && !!p.rules;
   out.rooms = (p.rooms || []).map((rm) => {
     const room = { sprinklers: true, ewis: true, detector: 'smoke', ceilingHeight: 2.7, ambient: 50, sleeping: false, hazard: 'LH', ...VOID_DEFAULTS, roofType: 'flat', roofSlope: 0, ridgeDir: 'x', roofHigh: 'min', slopeAt: 'ceiling', ...rm };
+    if (!room.acoustic) room.acoustic = ROOM_TYPES[room.type]?.acoustic || 'medium';
     // v0.3 and earlier: one manual flag for the whole room → per-system flags
     if (room.manual !== undefined) { if (room.manual) room.manualSys = { sprinkler: true, detection: true }; delete room.manual; }
     if (!current) {

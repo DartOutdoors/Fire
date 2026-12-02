@@ -1,11 +1,11 @@
 // Automatic layout + compliance checking for sprinklers, detectors and EWIS speakers.
 // Works on rooms drawn as polygons in metres. Pure functions – no DOM – so it can be tested in Node.
 
-import { bbox, polygonArea, pointInPolygon, samplePolygon, isRectangle, dist, distToPolygonEdge } from './geometry.js';
+import { bbox, polygonArea, polygonPerimeter, pointInPolygon, samplePolygon, isRectangle, dist, distToPolygonEdge } from './geometry.js';
 import { HAZARDS, OH_SLOPE_ARRAYS_ABOVE, maxCoverageRadius, effectiveHazard, LH_REDUCED_COVERAGE, PROCESS_OCCUPANCIES, hhDuration, flowAtKpa, kpaForFlow } from '../standards/sprinklers.js';
 import { DETECTORS, SANITARY_EXEMPT_AREA } from '../standards/detection.js';
 import { ROOM_TYPES } from '../standards/roomTypes.js';
-import { EWIS_RULES, SPEAKERS, splAt } from '../standards/ewis.js';
+import { EWIS_RULES, SPEAKERS, ACOUSTIC, splAt, reverbEnergy, reverberationTime } from '../standards/ewis.js';
 import { VOID_SPRINKLER, voidSprinklerRequirement, voidDetectionRequirement } from '../standards/concealed.js';
 import { isSloped, slopedLevel, roofGeometry, maxRise, toUV, fromUV, anchoredRows, evenRows, ONE_IN_THREE } from './roof.js';
 
@@ -35,16 +35,82 @@ export function chooseGrid(w, h, rule) {
   const need = (len) => Math.max(1,
     Math.ceil(len / rule.maxSpacing - EPS),
     rule.maxWall ? Math.ceil(len / (2 * rule.maxWall) - EPS) : 1);
-  let nx = need(w), ny = need(h);
-  for (let guard = 0; guard < 10000; guard++) {
+  const ok = (nx, ny) => {
     const sx = w / nx, sy = h / ny;
-    const areaOk = !rule.maxArea || sx * sy <= rule.maxArea + EPS;
-    const radOk = !rule.maxRadius || Math.hypot(sx / 2, sy / 2) <= rule.maxRadius + EPS;
-    const minorOk = !rule.maxMinor || Math.min(sx, sy) <= rule.maxMinor + EPS; // e.g. skeleton 6.0 m × 7.0 m
-    if (areaOk && radOk && minorOk) break;
-    if (sx >= sy) nx++; else ny++;
+    if (rule.maxArea && sx * sy > rule.maxArea + EPS) return false;
+    if (rule.maxRadius && Math.hypot(sx / 2, sy / 2) > rule.maxRadius + EPS) return false;
+    if (rule.maxMinor && Math.min(sx, sy) > rule.maxMinor + EPS) return false; // e.g. skeleton 6.0 m × 7.0 m
+    return true;
+  };
+  // Fewest devices; on a tie, the widest spacing (outer devices furthest from the walls, up to the limit).
+  const nx0 = need(w), ny0 = need(h);
+  let best = null;
+  for (let nx = nx0; nx <= nx0 + 60; nx++) {
+    if (best && nx * ny0 > best.n) break;
+    let ny = ny0;
+    while (!ok(nx, ny) && ny < ny0 + 400) ny++;
+    if (!ok(nx, ny)) continue;
+    const n = nx * ny, wall = Math.min(w / nx, h / ny);
+    if (!best || n < best.n || (n === best.n && wall > best.wall + 1e-9)) best = { nx, ny, n, wall };
   }
+  const { nx, ny } = best || { nx: nx0, ny: ny0 };
   return { nx, ny, sx: w / nx, sy: h / ny };
+}
+
+/** True if every edge of the polygon is horizontal or vertical. */
+export function isRectilinear(poly) {
+  return poly.every((a, i) => { const b = poly[(i + 1) % poly.length]; return Math.abs(a.x - b.x) < 1e-6 || Math.abs(a.y - b.y) < 1e-6; });
+}
+
+/**
+ * Split a rectilinear polygon into rectangles by sweeping across it ('y' slabs or 'x' slabs);
+ * consecutive slabs with the same extent are merged.
+ */
+export function rectangles(poly, axis = 'y') {
+  const P = axis === 'y' ? poly : poly.map((p) => ({ x: p.y, y: p.x }));
+  const ys = [...new Set(P.map((p) => +p.y.toFixed(6)))].sort((a, b) => a - b);
+  const slabs = [];
+  for (let i = 0; i < ys.length - 1; i++) {
+    const y = (ys[i] + ys[i + 1]) / 2;
+    const xs = [];
+    for (let k = 0, j = P.length - 1; k < P.length; j = k++) {
+      const a = P[j], b = P[k];
+      if ((a.y > y) !== (b.y > y)) xs.push(a.x + ((y - a.y) * (b.x - a.x)) / (b.y - a.y));
+    }
+    xs.sort((a, b) => a - b);
+    for (let k = 0; k + 1 < xs.length; k += 2) slabs.push({ x0: xs[k], x1: xs[k + 1], y0: ys[i], y1: ys[i + 1] });
+  }
+  const out = [];
+  for (const sl of slabs) {
+    const prev = out.find((r) => Math.abs(r.x0 - sl.x0) < 1e-6 && Math.abs(r.x1 - sl.x1) < 1e-6 && Math.abs(r.y1 - sl.y0) < 1e-6);
+    if (prev) prev.y1 = sl.y1; else out.push({ ...sl });
+  }
+  return out.map((r) => (axis === 'y' ? r : { x0: r.y0, x1: r.y1, y0: r.x0, y1: r.x1 }));
+}
+
+/**
+ * Layout for any room: a regular grid for rectangles; rectilinear rooms (L, T, U shapes …) are split
+ * into rectangles and each gets its own regular grid; other shapes use the cell method. Where several
+ * options exist the one with the fewest devices is used.
+ */
+export function roomLayout(poly, rule, coverRadius = null, minFrac = 0.12) {
+  if (isRectangle(poly)) return cellLayout(poly, rule, minFrac).points;
+  const options = [];
+  if (isRectilinear(poly)) {
+    for (const axis of ['y', 'x']) {
+      const pts = [];
+      for (const r of rectangles(poly, axis)) {
+        const g = chooseGrid(r.x1 - r.x0, r.y1 - r.y0, rule);
+        for (let j = 0; j < g.ny; j++) for (let i = 0; i < g.nx; i++) pts.push({ x: r.x0 + g.sx * (i + 0.5), y: r.y0 + g.sy * (j + 0.5) });
+      }
+      options.push({ pts, regular: true });
+    }
+  }
+  let cell = cellLayout(poly, rule, minFrac).points;
+  if (coverRadius) cell = fillCoverage(poly, cell, coverRadius, samplePolygon(poly, 2500).samples);
+  options.push({ pts: cell, regular: false });
+  options.sort((a, b) => a.pts.length - b.pts.length || (b.regular - a.regular));
+  return options[0].pts;
 }
 
 /**
@@ -213,7 +279,8 @@ export function designSprinklers(room, rules, level = 'room') {
   if (slopedLevel(room) === level && room.roofSlope > ONE_IN_THREE) {
     // AS 2118.1 Cl 5.5.3(c): slope > 1 in 3 – a row of sprinklers at the apex (or within 750 mm of it)
     const g = roofGeometry(room);
-    const anchor = g.gable ? g.apexU : g.apexU === g.u0 ? g.u0 + 0.4 : g.u1 - 0.4;
+    const off = Math.max(0.3, Math.min(0.6, 0.75 * Math.cos((room.roofSlope * Math.PI) / 180) - 0.05));
+    const anchor = g.gable ? g.apexU : g.apexU === g.u0 ? g.u0 + off : g.u1 - off;
     const us = anchoredRows(g.u0, g.u1, anchor, hz.maxSpacing, hz.maxWall);
     let cellU = 0;
     us.forEach((u, i) => {
@@ -224,9 +291,9 @@ export function designSprinklers(room, rules, level = 'room') {
     const vs = evenRows(g.v0, g.v1, maxV, Math.min(hz.maxWall, maxV));
     pts = gridFromCentres(room.points, us, vs, g.dir, 0.12);
   } else {
-    pts = cellLayout(room.points, rule, 0.12).points;
+    pts = roomLayout(room.points, rule, maxCoverageRadius(hz));
   }
-  if (!isRectangle(room.points)) {
+  if (!isRectangle(room.points) && !isRectilinear(room.points)) {
     const { samples } = samplePolygon(room.points, 2500);
     pts = fillCoverage(room.points, pts, maxCoverageRadius(hz), samples);
   }
@@ -286,11 +353,7 @@ export function designDetectors(room, rules, level = 'room') {
     pts = gridFromCentres(room.points, us, vs, g.dir, 0.12);
   } else {
     const grid = { maxSpacing: rule.maxSpacing, maxWall: rule.maxWall, maxRadius: rule.maxRadius || undefined };
-    pts = cellLayout(room.points, grid, 0.12).points;
-    if (!isRectangle(room.points) && rule.maxRadius) {
-      const { samples } = samplePolygon(room.points, 2500);
-      pts = fillCoverage(room.points, pts, rule.maxRadius, samples);
-    }
+    pts = roomLayout(room.points, grid, rule.maxRadius || null);
   }
   pts = insetFromWalls(pts, room.points, minWall + 0.05);
   return pts.map((p) => ({ id: uid('d'), sys: 'detector', kind, x: p.x, y: p.y, roomId: room.id, ...(level === 'void' ? { level: 'void' } : {}) }));
@@ -298,12 +361,26 @@ export function designDetectors(room, rules, level = 'room') {
 
 export function speakerParams(room, rules) {
   const ew = rules.ewis;
+  const meanH = (room.ceilingHeight || 2.7) + (slopedLevel(room) === 'room' ? maxRise(room) / 2 : 0);
   return {
+    acoustics: { area: polygonArea(room.points), perimeter: polygonPerimeter(room.points), height: meanH, alpha: (ACOUSTIC[room.acoustic] || ACOUSTIC.medium).alpha },
+    margin: ew.reverbMargin ?? 3,
     target: Math.max(room.sleeping ? ew.minSplSleeping : ew.minSpl, (room.ambient || 0) + ew.aboveAmbient),
     ear: room.sleeping ? ew.earHeightSleeping : ew.earHeight,
     // raked ceiling: speakers modelled at the mean ceiling height
     h: (room.ceilingHeight || 2.7) + (slopedLevel(room) === 'room' ? maxRise(room) / 2 : 0),
   };
+}
+
+/** Speakers with the project's speaker data attached (so the selected product is used in every calculation). */
+export const withSpec = (spk, rules) => spk.map((d) => ({ ...d, spec: rules.speakers[d.model] || rules.speakers.ceiling }));
+
+/** Predicted SPL at every sample for a set of speakers (direct + reverberant). */
+export function splLevels(samples, spk, room, rules) {
+  const { ear, h, acoustics, margin } = speakerParams(room, rules);
+  const s2 = withSpec(spk, rules);
+  const rev = reverbEnergy(s2, acoustics, margin);
+  return samples.map((smp) => splAt(smp, s2, h, ear, rev));
 }
 
 /** The sample points used for coverage checks – shared by design and validation so they agree. */
@@ -313,10 +390,12 @@ export const roomSamples = (room) => samplePolygon(room.points, 1500).samples;
  * True if every sample meets `target`, none exceeds `max`, and the difference between the loudest and
  * quietest point is within `spread` (AS 1670.4 Cl 4.7(b), (c)). Stops at the first failure.
  */
-function meetsSpl(samples, spk, h, ear, target, max, spread = Infinity) {
+function meetsSpl(samples, spk, h, ear, target, max, spread = Infinity, reverb = 0, directFloor = -Infinity) {
   let lo = Infinity, hi = -Infinity;
   for (const s of samples) {
-    const v = splAt(s, spk, h, ear);
+    const direct = splAt(s, spk, h, ear, 0);
+    if (direct < directFloor) return false;
+    const v = 10 * Math.log10(10 ** (direct / 10) + reverb);
     if (v < target || v > max) return false;
     if (v < lo) lo = v;
     if (v > hi) hi = v;
@@ -352,23 +431,29 @@ export function wallPositions(poly, n) {
 
 export function designSpeakers(room, rules) {
   if (!room.ewis) return [];
-  const { target, ear, h } = speakerParams(room, rules);
+  const { target, ear, h, acoustics, margin } = speakerParams(room, rules);
   const samples = roomSamples(room);
   const maxSpl = rules.ewis.maxSpl;
   const spread = rules.ewis.maxSpread ?? Infinity;
+  // test a layout: speakers carry the project's speaker data; reverberant field from the room and finishes
+  const test = (pts, model, tap, mount) => {
+    const spk = withSpec(pts.map((p) => ({ ...p, tap, model, ...(mount ? { mount } : {}) })), rules);
+    if (mount === 'wall' && !samples.every((smp) => spk.some((p) => dist(p, smp) <= (rules.ewis.hornThrow || 20)))) return false;
+    return meetsSpl(samples, spk, h, ear, target, maxSpl, spread, reverbEnergy(spk, acoustics, margin), target - (rules.ewis.directMargin ?? 10));
+  };
   const make = (pts, model, tap, mount) => pts.map((p) => ({
     id: uid('d'), sys: 'speaker', kind: model, model, tap, x: p.x, y: p.y, roomId: room.id,
     ...(mount === 'wall' ? { mount: 'wall', aim: p.aim } : {}),
   }));
 
-  // Option A – ceiling speakers on a grid: widest spacing first, lowest tap first. Spacing is limited to
-  // twice the mounting height (AS 1670.4 Cl 4.9(c)), with the outer rows half that from the walls.
+  // Option A – ceiling speakers on a grid: widest spacing first, lowest tap first. Spacing is limited to the
+  // practical maximum, or to twice the mounting height where that option is on (AS 1670.4 Cl 4.9(c)).
   let ceiling = null;
-  const maxS = Math.max(2, (rules.ewis.spacingFactor || 2) * h);
+  const maxS = rules.ewis.limitTwiceHeight ? Math.max(2, (rules.ewis.spacingFactor || 2) * h) : (rules.ewis.maxSpacing || 8);
   for (let s = maxS; s >= 1.5 - EPS && !ceiling; s -= 0.25) {
     const pts = cellLayout(room.points, { maxSpacing: s, maxWall: s / 2 }, 0.05).points;
     for (const tap of rules.speakers.ceiling.taps) {
-      if (meetsSpl(samples, pts.map((p) => ({ ...p, tap, model: 'ceiling' })), h, ear, target, maxSpl, spread)) { ceiling = make(pts, 'ceiling', tap); break; }
+      if (test(pts, 'ceiling', tap)) { ceiling = make(pts, 'ceiling', tap); break; }
     }
   }
   // Option B – wall-mounted horns aimed into the room. Only for noisy rooms, high ceilings, or where
@@ -379,7 +464,7 @@ export function designSpeakers(room, rules) {
   for (let n = 1; n <= maxHorns && !horns; n++) {
     const pts = wallPositions(room.points, n);
     for (const tap of rules.speakers.horn.taps) {
-      if (meetsSpl(samples, pts.map((p) => ({ ...p, tap, model: 'horn', mount: 'wall' })), h, ear, target, maxSpl, spread)) { horns = make(pts, 'horn', tap, 'wall'); break; }
+      if (test(pts, 'horn', tap, 'wall')) { horns = make(pts, 'horn', tap, 'wall'); break; }
     }
   }
   if (ceiling || horns) return ceiling && (!horns || ceiling.length <= horns.length) ? ceiling : horns;
@@ -388,9 +473,10 @@ export function designSpeakers(room, rules) {
   // return the candidate that gets closest – highest minimum level without exceeding the maximum.
   let best = null;
   const consider = (pts, model, tap, mount) => {
-    const spk = pts.map((p) => ({ ...p, tap, model, mount }));
+    const spk = withSpec(pts.map((p) => ({ ...p, tap, model, mount })), rules);
+    const rev = reverbEnergy(spk, acoustics, margin);
     let lo = Infinity, hi = -Infinity;
-    for (const smp of samples) { const v = splAt(smp, spk, h, ear); if (v < lo) lo = v; if (v > hi) hi = v; }
+    for (const smp of samples) { const v = splAt(smp, spk, h, ear, rev); if (v < lo) lo = v; if (v > hi) hi = v; }
     const score = lo - Math.max(0, hi - maxSpl) * 3 - Math.max(0, hi - lo - spread) - pts.length * 0.01;
     if (!best || score > best.score) best = { score, pts, model, tap, mount };
   };
@@ -419,7 +505,7 @@ export function declutter(room, devices, rules, minSep = 0.5, fixed = []) {
   const accepted = [];
   for (const sys of ['detector', 'speaker']) {
     const group = devices.filter((d) => d.sys === sys).map((d) => ({ ...d }));
-    const fails = (list) => validateRoom(room, [...ctx, ...accepted, ...list], rules).issues.filter((i) => i.sys === sys && i.level === 'error').length;
+    const fails = (list) => validateRoom(room, [...ctx, ...accepted, ...list], rules).issues.filter((i) => i.sys === sys && i.level !== 'info').length;
     let base = group.length ? fails(group) : 0;
     for (let i = 0; i < group.length; i++) {
       const d = group[i];
@@ -599,11 +685,16 @@ export function validateRoom(room, devices, rules) {
 
   // ---------- Speakers
   if (room.ewis) {
-    const { target, ear, h } = speakerParams(room, rules);
+    const { target, h } = speakerParams(room, rules);
     stats.splTarget = target;
     if (!spk.length) add('speaker', 'error', 'No EWIS speaker in the room.');
     else {
-      const levels = samples.map((smp) => splAt(smp, spk, h, ear));
+      const levels = splLevels(samples, spk, room, rules);
+      const { ear: earH } = speakerParams(room, rules);
+      const s2 = withSpec(spk, rules);
+      const directMin = Math.min(...samples.map((smp) => splAt(smp, s2, h, earH, 0)));
+      const dm = rules.ewis.directMargin ?? 10;
+      if (directMin < target - dm - 1e-6) add('speaker', 'warn', `Direct sound falls to ${directMin.toFixed(1)} dB(A) – reflected sound is carrying the level, so speech intelligibility is at risk (AS 1670.4 Cl 4.9). Add speakers or measure STI.`);
       stats.splMin = Math.min(...levels);
       stats.splMax = Math.max(...levels);
       uncovered.speaker = samples.filter((_, i) => levels[i] < target - 1e-6);
@@ -615,6 +706,9 @@ export function validateRoom(room, devices, rules) {
       const nnSpk = nearestNeighbour(spk.filter((d) => d.mount !== 'wall'));
       if (nnSpk.length > 1 && nnSpk.some((d) => d > spacing + 1e-6)) add('speaker', 'info', `Ceiling speakers more than ${spacing.toFixed(1)} m (2 × mounting height) apart – speech intelligibility must be measured (AS 1670.4 Cl 4.9).`);
     }
+    const { acoustics } = speakerParams(room, rules);
+    stats.t60 = reverberationTime(acoustics);
+    if (stats.t60 >= (rules.ewis.maxT60 ?? 1.5)) add('speaker', 'info', `Estimated reverberation time ${stats.t60.toFixed(1)} s (≥ ${rules.ewis.maxT60 ?? 1.5} s) – speech intelligibility must be measured, and an acoustic assessment is recommended (AS 1670.4 Cl 4.9).`);
     if ((room.ambient || 0) > (rules.ewis.vadAbove ?? 85)) add('speaker', 'warn', `Ambient noise above ${rules.ewis.vadAbove ?? 85} dB(A) – visual alarm devices required (AS 1670.4 Cl 4.6(b)).`);
   }
 

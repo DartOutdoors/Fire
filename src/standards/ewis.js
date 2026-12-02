@@ -11,8 +11,10 @@
 //   Cl 5.3.3   at least one WIP per emergency zone and per storey, within 4 m of a designated exit
 //   Cl 4.2.1   Note 1 – at least one amplifier per emergency zone, or a backup amplifier (recommended)
 //
-// The coverage model is a direct-field, inverse-square estimate with an off-axis roll-off. It ignores
-// reverberant gain, so it is normally conservative for SPL.
+// Sound model: direct sound from each speaker (inverse square + off-axis roll-off) plus the reverberant
+// (reflected) field of the room – Hopkins–Stryker, using the room constant R = S·ᾱ/(1 − ᾱ) from the room's
+// surface area and finishes, less a safety margin. Without the reverberant field real rooms are badly
+// over-designed. Intelligibility is still to be measured at commissioning unless Cl 4.9 (a)–(c) are met.
 
 export const STANDARD = 'AS 1670.4:2018';
 
@@ -23,7 +25,14 @@ export const EWIS_RULES = {
   maxSpl: 105,             // Cl 4.7(b)
   maxSpread: 15,           // Cl 4.7(c)
   vadAbove: 85,            // Cl 4.6(b)(i) – visual alarm devices above this background noise
-  spacingFactor: 2,        // Cl 4.9(c) – speakers not further apart than 2 × mounting height
+  spacingFactor: 2,        // Cl 4.9(c) – speakers ≤ 2 × mounting height avoids measuring intelligibility
+  limitTwiceHeight: false, // apply Cl 4.9(c) as a hard limit (more speakers, no intelligibility measurement)
+  maxSpacing: 8,           // practical maximum ceiling-speaker spacing, m (design practice)
+  reverbMargin: 3,         // dB taken off the predicted reverberant field (conservative)
+  directMargin: 10,        // direct sound alone must reach (target − this) everywhere, so reflected sound
+                           // cannot carry the whole level (intelligibility, Cl 4.9)
+  hornThrow: 20,           // every point within this distance of a horn, m (design practice)
+  maxT60: 1.5,             // Cl 4.9(b) – above this reverberation time intelligibility must be measured
   maxCircuitArea: 2000,    // Cl 2.5(a) – one transmission path fault: ≤ one level and ≤ 2000 m²
   earHeight: 1.5,          // standing listener, m
   earHeightSleeping: 0.6,  // bed head, m
@@ -90,11 +99,46 @@ export function splFromSpeaker(spk, listener, ceilingHeight, earHeight, model) {
   return model.sensitivity + 10 * Math.log10(spk.tap) - 20 * Math.log10(Math.max(d, 1)) - offAxisLoss(angle, model.dispersion);
 }
 
-/** Energy sum of all speakers at a point, dB. */
-export function splAt(listener, speakers, ceilingHeight, earHeight) {
-  let e = 0;
+/** Room finishes → average absorption coefficient ᾱ (mid frequencies). */
+export const ACOUSTIC = {
+  soft: { label: 'Soft – carpet and acoustic ceiling tiles', alpha: 0.25 },
+  medium: { label: 'Medium – mixed finishes', alpha: 0.15 },
+  hard: { label: 'Hard – concrete, tiles, glass, plasterboard', alpha: 0.06 },
+};
+
+/** Sabine reverberation time T60 = 0.161·V / (S·ᾱ), s. room: { area, perimeter, height, alpha }. */
+export function reverberationTime(room) {
+  const S = 2 * room.area + room.perimeter * room.height;
+  return (0.161 * room.area * room.height) / (S * room.alpha);
+}
+
+/** Directivity factor Q of a speaker with a given coverage angle (cone): Q = 2 / (1 − cos(θ/2)). */
+export const directivityQ = (dispersionDeg) => 2 / (1 - Math.cos(((dispersionDeg / 2) * Math.PI) / 180));
+
+/**
+ * Reverberant-field energy (10^(L/10)) in a room from a set of speakers:
+ * Lw = L(1 m, on axis) − 10·log10(Q) + 11;  Lrev = 10·log10(Σ 10^(Lw/10)) + 10·log10(4/R) − margin.
+ * room: { area, perimeter, height, alpha }.
+ */
+export function reverbEnergy(speakers, room, margin = 3) {
+  if (!room || !(room.alpha > 0) || !speakers.length) return 0;
+  const S = 2 * room.area + room.perimeter * room.height;
+  const R = (S * room.alpha) / (1 - room.alpha);
+  let w = 0;
   for (const s of speakers) {
-    const model = SPEAKERS[s.model] || SPEAKERS.ceiling;
+    const m = SPEAKERS_BY_MODEL(s);
+    w += 10 ** ((m.sensitivity + 10 * Math.log10(s.tap) - 10 * Math.log10(directivityQ(m.dispersion)) + 11) / 10);
+  }
+  return w * (4 / R) * 10 ** (-margin / 10);
+}
+/** Speaker data: the project's spec attached to the device (s.spec), else the built-in default. */
+const SPEAKERS_BY_MODEL = (s) => s.spec || SPEAKERS[s.model] || SPEAKERS.ceiling;
+
+/** Energy sum of all speakers at a point (direct sound + optional reverberant energy), dB. */
+export function splAt(listener, speakers, ceilingHeight, earHeight, reverb = 0) {
+  let e = reverb;
+  for (const s of speakers) {
+    const model = SPEAKERS_BY_MODEL(s);
     e += 10 ** (splFromSpeaker(s, listener, ceilingHeight, earHeight, model) / 10);
   }
   return e > 0 ? 10 * Math.log10(e) : -Infinity;

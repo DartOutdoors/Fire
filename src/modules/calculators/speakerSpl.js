@@ -47,7 +47,7 @@ export default {
             { label: 'Indicative square-grid spacing', value: reach * Math.SQRT2, unit: 'm', digits: 2 },
             { label: 'Max spacing without measuring intelligibility', value: (2 * (v.ch || 0)) / 1000, unit: 'm (2 × height, AS 1670.4 Cl 4.9)', digits: 1 },
           ],
-          notes: ['Single speaker, direct field only. Overlap from adjacent speakers and room reverberation usually add level. Within a space the level must not vary by more than 15 dB and must not exceed 105 dB(A) (AS 1670.4 Cl 4.7); intelligibility (CIS ≥ 0.7 / STI ≥ 0.5, Cl 4.9) is verified separately.'],
+          notes: ['Single speaker, direct sound only – the Floor Plan Designer also adds adjacent speakers and the room’s reflected sound. Within a space the level must not vary by more than 15 dB and must not exceed 105 dB(A) (AS 1670.4 Cl 4.7); intelligibility (CIS ≥ 0.7 / STI ≥ 0.5, Cl 4.9) is verified separately.'],
         };
       },
       formula: 'SPL = S + 10·log<sub>10</sub>(W) − 20·log<sub>10</sub>(d) − off-axis loss<br><small>Off-axis loss taken as 6 dB at the edge of the rated dispersion angle.</small>',
